@@ -31,6 +31,7 @@ Two code trees:
 | Slicing, profiles, start G-code, re-targeting, "printed air" | [`docs/specs/slice-pipeline.md`](docs/specs/slice-pipeline.md) |
 | Colour painting on the web UI (tap-to-paint, paint_color) | [`docs/specs/colour-painting.md`](docs/specs/colour-painting.md) |
 | Filament ↔ spool/nozzle mapping, project-sync, append | [`docs/specs/filament-mapping.md`](docs/specs/filament-mapping.md) |
+| Multi-plate slicing, per-object quantity, plate extraction (code -6/-50/-102) | [`docs/specs/multi-plate-slicing.md`](docs/specs/multi-plate-slicing.md) |
 | HTTP API (endpoints, capabilities, CORS) | [`docs/HTTP_API.md`](docs/HTTP_API.md) |
 | Web UI (the beambam.boo print page) | [`docs/WEB_UI.md`](docs/WEB_UI.md), [`docs/specs/colour-painting.md`](docs/specs/colour-painting.md) |
 | LAN control, signing, device cert | [`docs/LOCAL_CONTROL_PATHS.md`](docs/LOCAL_CONTROL_PATHS.md), [`docs/SIGNED_VS_UNSIGNED.md`](docs/SIGNED_VS_UNSIGNED.md) |
@@ -56,6 +57,11 @@ the relevant spec (not only in chat or a commit message).
   Use `env -u BUN_BINARY_PATH bun` on this box (a running Claude Code leaks `BUN_BINARY_PATH`).
 - **Slicing on-device**: `bs-bionic` slices for the X2D; it needs flattened `*_full` profile folders
   (`beambam.profile_flatten`), which the daemon builds automatically. See the slice-pipeline spec.
+  `bs-bionic` is the **Termux/phone-only** source build; **on any other machine** (Linux/macOS/Windows,
+  a fresh clone) get a slicer with **`beambam slicer install`** (downloads the official Bambu Studio and
+  flattens its profiles). `slice_service.resolve_slicer()` finds whichever is present; the real-slicer
+  tests (`BEAMBAM_REAL_SLICER=1`) run against it. The X2D (dual-nozzle) printable area is 256×256 with a
+  right-nozzle exclusion below x=20.5; the plate extractor keeps objects + the wipe tower clear of it.
 
 ## 4. Invariants that are easy to break
 

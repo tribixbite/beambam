@@ -22,6 +22,14 @@ in their own deep-dive plan files. Feature specs live in
 
 ## Shipped
 
+**v1.10.1** (2026-11-28) — [changelog](CHANGELOG.md), [spec](docs/specs/multi-plate-slicing.md)
+- Multi-plate projects slice (the chosen plate is extracted to a clean single plate: strips the
+  cross-plate `<assemble>`, re-places objects on the bed from geometry — fixes code -6/-50).
+- Per-object quantity on the daemon (works for multi-plate; clear "do not fit" error; also the browser
+  pre-slice warning). Dual-nozzle multi-material no longer fails code -102 (object centring off the
+  right-nozzle exclusion + wipe tower packed into a free slot). Sliced plate read as plate 1 downstream.
+- Validated across 37 real slices (X1C/A1/P2S/P1S/X2D, single/multi-plate, 1–18 filaments, STL, quantity).
+
 **v1.8.0** (2026-11-26) — [changelog](CHANGELOG.md)
 - beambam.boo/print: bring your own 3MF / STL / sliced file, 3D preview, live
   spool and nozzle mapping, print and watch it, all through the local daemon.
@@ -63,8 +71,14 @@ in their own deep-dive plan files. Feature specs live in
 - Filament → tray mapping with confirmation before every print, `ams map`,
   AMS colour sync for `slice-print`, track switch modelled, man-page help.
 
-## Open now (2026-11-25, for the next agent)
+## Open now (2026-11-28, for the next agent)
 
+- [ ] **Remaining Pokefit feature ports.** This session ported **colour painting** (tap-to-paint →
+  paint_color, [spec](docs/specs/colour-painting.md)) and built **per-object quantity + multi-plate
+  slicing** ([spec](docs/specs/multi-plate-slicing.md), shipped v1.10.1). Still to port from Pokefit:
+  **magnet pocket**, **scaling** (note `x2d_slice --mm` absolute-size already exists), and **joint
+  reinforcement**. These are model-geometry edits; the browser-WASM mesh path (manifold-3d) is the
+  precedent to follow.
 - [ ] **First real print through the signed LAN path.** The Handy app cert was
   renewed (valid to 2028-01-25; a signed command now passes the signature and
   certificate checks, err 84033544 at stage 4). No `project_file` has been sent
