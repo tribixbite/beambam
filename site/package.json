@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "fflate": "0.8.3",
+    "manifold-3d": "3.2.1",
     "three": "0.187.0"
   },
   "optionalDependencies": {
