@@ -7,12 +7,13 @@
      * Everything runs in this browser against the daemon's HTTP API; nothing is uploaded to
      * beambam.boo. The daemon must be started with this site's origin (--cors-origin).
      */
-    import { onDestroy, onMount } from 'svelte';
+    import { onDestroy, onMount, untrack } from 'svelte';
     import CodeBlock from '$lib/CodeBlock.svelte';
     import '$lib/print/print.css';
     import { Daemon, DaemonError, DEFAULT_URL, isLoopback, SITE_ORIGIN, startCommand, type Health, type SliceResult } from '$lib/print/daemon';
     import CameraView from '$lib/print/CameraView.svelte';
     import ColorPaint, { type PaintInfo } from '$lib/print/ColorPaint.svelte';
+    import EditPanel, { type EditInfo } from '$lib/print/EditPanel.svelte';
     import JobView from '$lib/print/JobView.svelte';
     import MappingPanel from '$lib/print/MappingPanel.svelte';
     import { fileType, type FileType } from '$lib/print/load';
@@ -270,6 +271,23 @@
         preview?.repaint();
     }
 
+    // --- mesh edit mode ----------------------------------------------------------
+    let editing = $state(false);
+    let editInfo = $state<EditInfo | null>(null);
+    let editRev = $state(0); // bumped on every geometry edit, so a re-slice is offered
+    const editSig = $derived(editInfo?.dirty ? editRev : 0);
+    let editPanel = $state<ReturnType<typeof EditPanel> | undefined>();
+    /** Editing applies to any loaded model (projects and bare meshes), but not an already-sliced file. */
+    const canEdit = $derived(!!model && ftype !== 'gcode.3mf');
+    // Edit and paint are mutually exclusive (both pick on tap). untrack the write so the effect only re-runs
+    // on its own trigger, never on the value it sets.
+    $effect(() => {
+        if (editing) untrack(() => (painting = false));
+    });
+    $effect(() => {
+        if (painting) untrack(() => (editing = false));
+    });
+
     // --- gcode toolpath preview --------------------------------------------------
     const hasGcodePreview = $derived(caps.includes('gcode-preview'));
     let showToolpath = $state(false);
@@ -449,9 +467,27 @@
      * selected plate, so it works for multi-plate projects too (plate_extract).
      */
     async function sliceInput(src: File, baseSpools: SpoolOption[] | null): Promise<{ blob: Blob; spools: SpoolOption[] | null }> {
-        const painted = canPaint && paintInfo?.dirty ? paintInfo : null;
         let blob: Blob = src;
         let spools = baseSpools;
+        // A geometry edit replaces the file: serialise the selected plate's (now-edited) meshes as a flat
+        // single-plate 3MF the daemon slices directly (no plate/quantity extraction needed).
+        if (canEdit && editInfo?.dirty) {
+            const { writeEdited3mf } = await import('$lib/print/edited3mf');
+            const src3 = shownModel ?? model!;
+            const parts = src3.parts.map((p) => ({
+                positions: p.positions,
+                indices: p.indices ?? Uint32Array.from({ length: p.positions.length / 3 }, (_, i) => i),
+                filament: p.filament,
+                name: p.name,
+            }));
+            blob = await writeEdited3mf(parts, {
+                filaments: model!.filaments.map((f) => ({ colour: f.colour, type: f.type ?? 'PLA' })),
+                bed: model!.bed,
+                plateType: slicePlate ?? null,
+            });
+            return { blob, spools };
+        }
+        const painted = canPaint && paintInfo?.dirty ? paintInfo : null;
         if (painted) {
             spools = baseSpools ? painted.spools?.map((s, i) => baseSpools[i] ?? s) ?? baseSpools : painted.spools;
             const { serializePainted } = await import('$lib/print/worker-client');
@@ -535,7 +571,7 @@
         return `${(h >>> 0).toString(16)}:${paintInfo.palette.join(',')}`;
     });
     const settingsKey = $derived(
-        JSON.stringify([hasOptions ? settings : null, meshSpool ? [meshSpool.profileId, meshSpool.type] : null, adoptSpools, paintSig, chosenNozzles, counts, plateToSlice])
+        JSON.stringify([hasOptions ? settings : null, meshSpool ? [meshSpool.profileId, meshSpool.type] : null, adoptSpools, paintSig, chosenNozzles, counts, plateToSlice, editSig])
     );
 
     /** What "not sent" means for this file: the project's own value, or Bambu's default for a mesh. */
@@ -657,6 +693,8 @@
         adoptSpools = null;
         painting = false;    // a new file starts with painting off and no carried-over paint
         paintInfo = null;
+        editing = false;     // and with edit mode off and no carried-over edits
+        editInfo = null;
         counts = {};         // reset per-object quantity
         presetSpool = [];    // reset pre-slice spool choices
         plan = null;
@@ -688,7 +726,7 @@
             // Painting bakes paint_color into the 3MF and sends a spool per colour so the daemon adds a
             // filament for each painted colour (project_sync appends them); otherwise the file is sent as is.
             const { blob: sendBlob, spools } = await sliceInput(file, adoptSpools);
-            const opts = hasOptions ? buildSliceOptions(settings, mesh, nozzles, spools, plateToSlice, quantityRecord) : null;
+            const opts = hasOptions ? buildSliceOptions(settings, mesh, nozzles, spools, editInfo?.dirty ? null : plateToSlice, editInfo?.dirty ? null : quantityRecord) : null;
             const res = await d.slice(file.name, sendBlob, opts ? optionsHeader(opts) : null, (sec, step) => {
                 if (forSerial === fileSerial) sliceTick = `${again ? `Slicing again with ${what}` : 'Slicing'}: ${step || 'working'}… ${Math.round(sec)} s`;
             });
@@ -787,7 +825,7 @@
         syncError = '';
         try {
             const { blob: sendBlob, spools } = await sliceInput(file, adoptSpools);
-            const opts = buildSliceOptions(settings, null, chosenNozzles, spools, plateToSlice, quantityRecord);
+            const opts = buildSliceOptions(settings, null, chosenNozzles, spools, editInfo?.dirty ? null : plateToSlice, editInfo?.dirty ? null : quantityRecord);
             const blob = await daemon.updateProject(file.name, sendBlob, opts ? optionsHeader(opts) : null);
             const a = document.createElement('a');
             a.href = URL.createObjectURL(blob);
@@ -1078,7 +1116,8 @@
             model={displayModel}
             palette={previewPalette}
             paintMode={painting}
-            onpick={(part, face) => colorPaint?.pick(part, face)}
+            editMode={editing}
+            onpick={(part, face) => (editing ? editPanel?.pick(part, face) : colorPaint?.pick(part, face))}
             toolpath={showToolpath ? toolpath : null}
         />
         {#if printFile && hasGcodePreview && ftype !== 'gcode.3mf'}
@@ -1098,6 +1137,16 @@
                 {canAddColours}
                 bind:active={painting}
                 onpaint={onPaint}
+            />
+        {/if}
+        {#if canEdit}
+            <EditPanel
+                bind:this={editPanel}
+                {model}
+                bind:active={editing}
+                onselect={(p, t) => preview?.highlight(p, t)}
+                onapply={(oldP, newP) => preview?.rebuildPart(oldP, newP)}
+                onedit={(info) => { editInfo = info; editRev++; }}
             />
         {/if}
         {#if canQuantity && ftype !== 'gcode.3mf'}

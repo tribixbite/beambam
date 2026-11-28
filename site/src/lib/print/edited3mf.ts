@@ -1,0 +1,332 @@
+/**
+ * Write edited meshes back out as a minimal Bambu project 3MF, client-side, for mesh edit mode.
+ *
+ * Edit mode works on the preview parts (plate coordinates), not on the original archive, so the
+ * result is a new file rather than a rewrite of the old one: one `<object>` with an inline `<mesh>`
+ * per part, every build item at the identity transform (the positions already are plate
+ * coordinates), and just enough Bambu metadata for the daemon to slice it as a project and for
+ * each part to keep its filament:
+ *
+ *   3D/3dmodel.model                 the meshes + build items (tags exactly as model.ts scans them)
+ *   Metadata/model_settings.config   per object: extruder (1-based filament); one plate holding them all
+ *   Metadata/project_settings.config JSON: filament_colour / filament_type, printable_area, the printer
+ *
+ * `loadModel` (load.ts) reads the result back as a `project` with the same parts and filaments.
+ *
+ * The project settings are deliberately few: the file names its filaments, bed and printer, and one
+ * bundled preset per filament (`filament_settings_id` / `filament_ids`, which the daemon's project_sync
+ * and retarget code count and match filaments by). It carries no process or machine settings.
+ *
+ * TODO: Bambu Studio's CLI does not complete such a sparse project from the presets it names. Sliced
+ * as it is ("a project for this printer", slice_service.py), bs-bionic segfaults in the flush-volume
+ * step that `filament_colour` triggers. The same file slices correctly, both filaments used, through
+ * the daemon's retarget path (bundled machine / process / filament profiles loaded on the command
+ * line), which it only takes when `printer_settings_id` is not an X2D. The daemon needs to route a
+ * sparse project that way, or the file needs a real project's full settings (verified 2026-11-28).
+ */
+import { strToU8, zipSync } from 'fflate';
+
+import { normHex } from './colour';
+import { IDENTITY, NEUTRAL } from './model';
+
+/** One edited mesh to write. */
+export interface EditedPart {
+    /** World/plate coordinates (x, y, z triples), mm. */
+    positions: Float32Array;
+    /** Triangle vertex indices. */
+    indices: Uint32Array;
+    /** 1-based filament number (colour), from `PreviewPart.filament`. */
+    filament: number;
+    name?: string;
+}
+
+/** What the file says about the print besides its geometry. */
+export interface EditedModelMeta {
+    /** 1-based list: `filaments[f - 1]` is the filament a part with `filament === f` prints with. */
+    filaments: { colour: string; type: string }[];
+    bed: { minX: number; minY: number; maxX: number; maxY: number };
+    /** The build plate (`curr_bed_type`), e.g. "Supertack Plate"; null/undefined: the file names none. */
+    plateType?: string | null;
+}
+
+/** The printer the daemon slices for (beambam/slice_options.py `MESH_PRINTER`). */
+// Written as an A1 project on purpose: the daemon slices a native-X2D *sparse* project through a path that
+// crashes bs-bionic on filament_colour (the CLI doesn't fill the presets), whereas a non-X2D project goes
+// through the proven retarget branch (made_for_another_printer) that re-targets it to the X2D and fills the
+// filaments — exactly like every imported MakerWorld project. Verified: 2 filaments slice with their colours.
+export const EDITED_PRINTER = 'Bambu Lab A1 0.4 nozzle';
+/** Its model name (Bambu's `printer_model`). */
+const EDITED_PRINTER_MODEL = 'Bambu Lab A1';
+/** The preset-name suffix of that printer's bundled filament profiles. */
+const FILAMENT_SUFFIX = '@BBL X2D 0.4 nozzle';
+/** The filament a slot gets when its material has no generic preset (slice_options.py `DEFAULT_FILAMENT`). */
+const FALLBACK_FILAMENT = { preset: `Bambu PLA Basic ${FILAMENT_SUFFIX}`, id: 'GFA00' };
+/**
+ * Bambu's filament id of the bundled `Generic <material> @BBL X2D 0.4 nozzle` preset, by material
+ * (upper case). A slot starts on its material's generic preset; the daemon replaces it with the
+ * chosen spool's own preset when it slices.
+ */
+const GENERIC_FILAMENT_IDS: Readonly<Record<string, string>> = {
+    ABS: 'GFB99',
+    ASA: 'GFB98',
+    BVOH: 'GFS97',
+    EVA: 'GFR99',
+    HIPS: 'GFS98',
+    PA: 'GFN99',
+    'PA-CF': 'GFN98',
+    PC: 'GFC99',
+    PCTG: 'GFG97',
+    PE: 'GFP99',
+    'PE-CF': 'GFP98',
+    PETG: 'GFG99',
+    'PETG-CF': 'GFG98',
+    PHA: 'GFR98',
+    PLA: 'GFL99',
+    'PLA-CF': 'GFL98',
+    PP: 'GFP97',
+    'PP-CF': 'GFP96',
+    'PP-GF': 'GFP95',
+    'PPA-CF': 'GFN97',
+    'PPA-GF': 'GFN96',
+    PVA: 'GFS99',
+    TPU: 'GFU99'
+};
+/**
+ * What the bundled X2D 0.4 mm machine profile says of the printer, and its default process preset:
+ * the few machine facts Bambu Studio's CLI reads from a project before it has loaded any profile.
+ */
+const SLICER_REQUIRED = {
+    print_settings_id: '0.20mm Standard @BBL X2D',
+    nozzle_diameter: ['0.4', '0.4'],
+    printable_height: '261'
+} as const;
+
+const MIME_3MF = 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml';
+const XML_HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n';
+/** Row-vector identity, as a 3MF `transform` attribute. */
+const IDENTITY_ATTR = IDENTITY.join(' ');
+/** Row-major 4x4 identity: the `matrix` of a model_settings part. */
+const IDENTITY_4X4 = '1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1';
+/** Vertices / triangles per encoded text chunk (keeps each string small; a mesh can have millions). */
+const CHUNK = 16_384;
+
+const CONTENT_TYPES = `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+ <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+ <Default Extension="model" ContentType="${MIME_3MF}"/>
+</Types>`;
+
+const ROOT_RELS = `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+ <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>`;
+
+/** The meshes are inline in 3D/3dmodel.model, so it references no other model file. */
+const MODEL_RELS = `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+</Relationships>`;
+
+/** Text safe inside a double-quoted XML attribute. */
+function xmlAttr(s: string): string {
+    return s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        // Control characters are not allowed in XML 1.0 (tab/newline would be normalised away anyway).
+        .replace(/[\u0000-\u001f]/g, ' ');
+}
+
+/** A coordinate as text: micrometre-exact is far below what a printer resolves, and trailing zeros are dropped. */
+function coord(v: number): string {
+    return String(+v.toFixed(6));
+}
+
+/** Refuse a part that cannot be written as a valid mesh, with a plain-words reason. */
+function validate(part: EditedPart, n: number, filamentCount: number): void {
+    const label = part.name ? `part ${n} (${part.name})` : `part ${n}`;
+    if (part.positions.length === 0 || part.positions.length % 3 !== 0) {
+        throw new Error(`${label} has no vertices, or a vertex list that is not x,y,z triples`);
+    }
+    if (part.indices.length === 0 || part.indices.length % 3 !== 0) {
+        throw new Error(`${label} has no triangles, or an index list that is not triangles`);
+    }
+    if (!Number.isInteger(part.filament) || part.filament < 1 || part.filament > filamentCount) {
+        throw new Error(`${label} uses filament ${part.filament}, but the model has ${filamentCount}`);
+    }
+    for (let i = 0; i < part.positions.length; i++) {
+        if (!Number.isFinite(part.positions[i])) throw new Error(`${label} has a vertex that is not a number`);
+    }
+    const verts = part.positions.length / 3;
+    for (let i = 0; i < part.indices.length; i++) {
+        if (part.indices[i] >= verts) throw new Error(`${label} has a triangle pointing past its last vertex`);
+    }
+}
+
+/** UTF-8 pieces of 3D/3dmodel.model, appended to as the meshes are written. */
+class Pieces {
+    private readonly parts: Uint8Array[] = [];
+    private size = 0;
+
+    add(text: string): void {
+        const bytes = strToU8(text);
+        this.parts.push(bytes);
+        this.size += bytes.length;
+    }
+
+    /** Everything added, as one array. */
+    join(): Uint8Array {
+        const out = new Uint8Array(this.size);
+        let at = 0;
+        for (const p of this.parts) {
+            out.set(p, at);
+            at += p.length;
+        }
+        return out;
+    }
+}
+
+/** One part's `<object>` with its inline mesh, in the attribute order model.ts's fast path matches. */
+function writeObject(out: Pieces, id: number, part: EditedPart): void {
+    out.add(`  <object id="${id}" type="model">\n   <mesh>\n    <vertices>\n`);
+    const pos = part.positions;
+    for (let from = 0; from < pos.length; from += CHUNK * 3) {
+        const to = Math.min(pos.length, from + CHUNK * 3);
+        let s = '';
+        for (let i = from; i < to; i += 3) {
+            s += `     <vertex x="${coord(pos[i])}" y="${coord(pos[i + 1])}" z="${coord(pos[i + 2])}"/>\n`;
+        }
+        out.add(s);
+    }
+    out.add('    </vertices>\n    <triangles>\n');
+    const idx = part.indices;
+    for (let from = 0; from < idx.length; from += CHUNK * 3) {
+        const to = Math.min(idx.length, from + CHUNK * 3);
+        let s = '';
+        for (let i = from; i < to; i += 3) {
+            s += `     <triangle v1="${idx[i]}" v2="${idx[i + 1]}" v3="${idx[i + 2]}"/>\n`;
+        }
+        out.add(s);
+    }
+    out.add('    </triangles>\n   </mesh>\n  </object>\n');
+}
+
+/** 3D/3dmodel.model: one object per part (ids from 1), each built once at the identity transform. */
+function modelXml(parts: EditedPart[]): Uint8Array {
+    const out = new Pieces();
+    // The Application / 3mfVersion metadata is what makes Bambu Studio read the file as its own
+    // project (and so read Metadata/*.config) instead of as bare geometry.
+    out.add(
+        `${XML_HEAD}<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n` +
+            ' <metadata name="Application">BambuStudio-02.00.00.00</metadata>\n' +
+            ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n' +
+            ' <resources>\n'
+    );
+    parts.forEach((part, i) => writeObject(out, i + 1, part));
+    out.add(' </resources>\n <build>\n');
+    out.add(parts.map((_, i) => `  <item objectid="${i + 1}" transform="${IDENTITY_ATTR}" printable="1"/>\n`).join(''));
+    out.add(' </build>\n</model>\n');
+    return out.join();
+}
+
+/** The name a part is written with. */
+function partName(part: EditedPart, id: number): string {
+    return part.name?.trim() || `object ${id}`;
+}
+
+/**
+ * Metadata/model_settings.config: each object's filament, and one plate holding every object.
+ * The `<part>` carries the object's own id: the mesh is inline, so the object is its own (only) volume.
+ */
+function modelSettingsXml(parts: EditedPart[]): string {
+    const objects = parts
+        .map((part, i) => {
+            const id = i + 1;
+            const name = xmlAttr(partName(part, id));
+            return (
+                `  <object id="${id}">\n` +
+                `    <metadata key="name" value="${name}"/>\n` +
+                `    <metadata key="extruder" value="${part.filament}"/>\n` +
+                `    <part id="${id}" subtype="normal_part">\n` +
+                `      <metadata key="name" value="${name}"/>\n` +
+                `      <metadata key="matrix" value="${IDENTITY_4X4}"/>\n` +
+                `      <metadata key="extruder" value="${part.filament}"/>\n` +
+                '    </part>\n' +
+                '  </object>\n'
+            );
+        })
+        .join('');
+    const instances = parts
+        .map(
+            (_, i) =>
+                '    <model_instance>\n' +
+                `      <metadata key="object_id" value="${i + 1}"/>\n` +
+                '      <metadata key="instance_id" value="0"/>\n' +
+                `      <metadata key="identify_id" value="${i + 1}"/>\n` +
+                '    </model_instance>\n'
+        )
+        .join('');
+    return (
+        `${XML_HEAD}<config>\n${objects}` +
+        '  <plate>\n' +
+        '    <metadata key="plater_id" value="1"/>\n' +
+        '    <metadata key="plater_name" value=""/>\n' +
+        '    <metadata key="locked" value="false"/>\n' +
+        `${instances}  </plate>\n</config>\n`
+    );
+}
+
+/** The bundled preset (name + Bambu filament id) a filament of this material starts on. */
+function filamentPreset(type: string): { preset: string; id: string } {
+    const material = type.trim().toUpperCase();
+    const id = GENERIC_FILAMENT_IDS[material];
+    return id ? { preset: `Generic ${material} ${FILAMENT_SUFFIX}`, id } : FALLBACK_FILAMENT;
+}
+
+/** Metadata/project_settings.config: the filaments, the bed and the printer the file is for. */
+function projectSettingsJson(meta: EditedModelMeta): string {
+    const { minX, minY, maxX, maxY } = meta.bed;
+    const presets = meta.filaments.map((f) => filamentPreset(f.type));
+    const settings: Record<string, string | string[]> = {
+        filament_colour: meta.filaments.map((f) => normHex(f.colour) || NEUTRAL),
+        filament_type: meta.filaments.map((f) => f.type),
+        filament_settings_id: presets.map((p) => p.preset),
+        filament_ids: presets.map((p) => p.id),
+        printable_area: [`${minX}x${minY}`, `${maxX}x${minY}`, `${maxX}x${maxY}`, `${minX}x${maxY}`],
+        printer_model: EDITED_PRINTER_MODEL,
+        printer_settings_id: EDITED_PRINTER,
+        print_settings_id: SLICER_REQUIRED.print_settings_id,
+        nozzle_diameter: [...SLICER_REQUIRED.nozzle_diameter],
+        printable_height: SLICER_REQUIRED.printable_height
+    };
+    if (meta.plateType) settings.curr_bed_type = meta.plateType;
+    return JSON.stringify(settings, null, 4);
+}
+
+/**
+ * Write a minimal Bambu 3MF (one plate, one object per part, identity transforms) from the edited
+ * meshes. Parts are written where they are (their positions are plate coordinates already).
+ * Throws an Error in plain words for no parts, no filaments, or a part that is not a valid mesh.
+ */
+export function writeEdited3mf(parts: EditedPart[], meta: EditedModelMeta): Promise<Blob> {
+    try {
+        if (!parts.length) throw new Error('there are no parts to write');
+        if (!meta.filaments.length) throw new Error('the model names no filaments');
+        const bed = [meta.bed.minX, meta.bed.minY, meta.bed.maxX, meta.bed.maxY];
+        if (!bed.every(Number.isFinite) || meta.bed.maxX <= meta.bed.minX || meta.bed.maxY <= meta.bed.minY) {
+            throw new Error('the bed size is not usable');
+        }
+        parts.forEach((part, i) => validate(part, i + 1, meta.filaments.length));
+        const zipped = zipSync(
+            {
+                '[Content_Types].xml': strToU8(CONTENT_TYPES),
+                '_rels/.rels': strToU8(ROOT_RELS),
+                '3D/_rels/3dmodel.model.rels': strToU8(MODEL_RELS),
+                '3D/3dmodel.model': modelXml(parts),
+                'Metadata/model_settings.config': strToU8(modelSettingsXml(parts)),
+                'Metadata/project_settings.config': strToU8(projectSettingsJson(meta))
+            },
+            { level: 6 }
+        );
+        return Promise.resolve(new Blob([zipped as BlobPart], { type: MIME_3MF }));
+    } catch (e) {
+        return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+}

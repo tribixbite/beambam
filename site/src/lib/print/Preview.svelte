@@ -22,12 +22,14 @@
         palette: string[];
         /** When true a tap (not a drag) picks a triangle instead of only orbiting. */
         paintMode?: boolean;
-        /** A tap in paint mode: the part, the triangle index in its mesh, and the hit point. */
+        /** Edit mode on/off — the preview also picks on tap while true, routed to the same onpick. */
+        editMode?: boolean;
+        /** A tap in paint/edit mode: the part, the triangle index in its mesh, and the hit point. */
         onpick?: (part: PreviewPart, face: number, point: [number, number, number]) => void;
         /** The sliced toolpaths to show instead of the model (the layer slider scrubs them). */
         toolpath?: GcodePaths | null;
     }
-    let { model, palette, paintMode = false, onpick, toolpath = null }: Props = $props();
+    let { model, palette, paintMode = false, editMode = false, onpick, toolpath = null }: Props = $props();
 
     let wrap: HTMLDivElement | undefined = $state();
     let canvas: HTMLCanvasElement | undefined = $state();
@@ -230,6 +232,45 @@
         recolour(palette);
     }
 
+    /** Replace one part's geometry after an edit swapped its mesh buffers. `oldPart` finds the three.js mesh;
+     * its `userData.part` becomes `newPart`. */
+    export function rebuildPart(oldPart: PreviewPart, newPart: PreviewPart): void {
+        if (!modelGroup || !THREE) return;
+        const mesh = modelGroup.children.find((o) => (o as THREE_NS.Mesh).userData.part === oldPart) as THREE_NS.Mesh | undefined;
+        if (!mesh) return;
+        mesh.geometry.dispose();
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(newPart.positions, 3));
+        if (newPart.indices) geo.setIndex(new THREE.BufferAttribute(newPart.indices, 1));
+        geo.computeVertexNormals();
+        geo.setAttribute('color', new THREE.BufferAttribute(vertexColours(newPart, palette), 3, true));
+        geo.computeBoundingSphere();
+        mesh.geometry = geo;
+        mesh.userData.part = newPart;
+        requestRender();
+    }
+
+    /** Tint the triangles `tris` of `part` (the edit selection); an empty set clears the highlight. */
+    export function highlight(part: PreviewPart, tris: Set<number>): void {
+        if (!modelGroup) return;
+        const mesh = modelGroup.children.find((o) => (o as THREE_NS.Mesh).userData.part === part) as THREE_NS.Mesh | undefined;
+        if (!mesh) return;
+        const attr = mesh.geometry.getAttribute('color') as THREE_NS.BufferAttribute;
+        const arr = attr.array as Uint8Array;
+        arr.set(vertexColours(part, palette)); // reset to base colours first
+        const idx = part.indices;
+        for (const t of tris) {
+            for (let k = 0; k < 3; k++) {
+                const v = (idx ? idx[t * 3 + k] : t * 3 + k) * 3;
+                arr[v] = 0xff;
+                arr[v + 1] = 0x8a;
+                arr[v + 2] = 0x3d; // beambam orange
+            }
+        }
+        attr.needsUpdate = true;
+        requestRender();
+    }
+
     // --- tap-to-pick (paint mode) ------------------------------------------------
     let down: { x: number; y: number; t: number } | null = null;
 
@@ -243,7 +284,7 @@
     function onPointerUp(e: PointerEvent): void {
         const d = down;
         down = null;
-        if (!d || !e.isPrimary || !paintMode || !onpick || !THREE || !camera || !modelGroup || !canvas) return;
+        if (!d || !e.isPrimary || !(paintMode || editMode) || !onpick || !THREE || !camera || !modelGroup || !canvas) return;
         if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) return; // a drag / orbit, not a tap
         if (performance.now() - d.t > 700) return;
         const rect = canvas.getBoundingClientRect();
