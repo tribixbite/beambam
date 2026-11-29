@@ -153,6 +153,22 @@ describe('flattenGap', () => {
         expect(Math.round(vol(pushPull(mod, mesh, floor, gap!)))).toBe(2640 + 30 * 16 * 1.5); // a solid block
     });
 
+    test('fill and pull stay one exact solid off-axis (the pull prism dips into the body)', () => {
+        for (const [rot, at] of [[0, [0, 0]], [17, [102.3, 118.7]]] as [number, [number, number]][]) {
+            const { mesh, ringTop } = nameplate(rot, at);
+            const filled = pushPull(mod, mesh, upFacingAt(mesh, 1.0), flattenGap(mesh, upFacingAt(mesh, 1.0), { direction: 'up' })!);
+            expect(vol(filled)).toBeCloseTo(3360, 1); // a solid block: the recess filled to the border top
+            const pulled = pushPull(mod, mesh, ringTop, 2);
+            // +2 mm over the ring's 480 mm² footprint, plus the 0.01 mm lip (≈ 220 mm of outline × 2 mm × 0.01)
+            expect(Math.abs(vol(pulled) - (2640 + 480 * 2))).toBeLessThan(5);
+            for (const out of [filled, pulled]) {
+                const m = new mod.Manifold(new mod.Mesh({ numProp: 3, vertProperties: out.positions, triVerts: out.indices }));
+                expect(m.genus()).toBe(0);
+                expect(m.decompose().length).toBe(1);
+            }
+        }
+    });
+
     test('up from the border top finds nothing (the plate bottom faces the other way)', () => {
         const { mesh, ringTop } = nameplate();
         expect(flattenGap(mesh, ringTop, { direction: 'up' })).toBeNull();

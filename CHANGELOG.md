@@ -16,7 +16,9 @@ All notable changes to this project.
 - **Push/pull no longer leaves a zero-thickness skin.** A push cutter whose side lay exactly on an existing
   wall (the nametag border's outer edge) left a 0-volume, double-sided 0.8 mm fin there after the subtract,
   because an off-origin part's coordinates round the two faces a hair apart. The cutter now overlaps 0.01 mm
-  past the outline and above the face (its floor stays exact), and a pull prism dips 0.01 mm into the body.
+  past the outline and above the face (its floor stays exact); a pull prism grows 0.01 mm past the outline
+  and dips 0.01 mm into the body (a recess fill on an off-axis part left zero-volume sheets on the recess
+  walls; an exposed pull gets a 0.01 mm lip, below print resolution).
   Live reslice of the Yoto nametag through the page's own code (bs-bionic, X2D): unedited 3.720 g / 1575 s;
   the old partial flatten (−0.267 mm) 3.577 g / 1489 s; flush (−0.800 mm) **3.425 g / 1392 s**, with every
   up-facing face of the part at the background level (z 2.50) and nothing above it.

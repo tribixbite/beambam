@@ -251,12 +251,15 @@ export function pushPull(mod: ManifoldModule, mesh: SimpleMesh, selected: Set<nu
     // push). So a PUSH cutter grows CUT_MARGIN past the outline and above the face, keeping only its floor exact
     // (the target depth). Where the outline borders a wall or drop that margin is air; where it borders more of
     // the same flat face (a pocket pushed into a larger top) the pocket comes out 2×CUT_MARGIN wider, far below
-    // print resolution. A PULL prism instead
-    // dips CUT_MARGIN into the body so the union fuses through volume, not across a coincident face.
+    // print resolution. A PULL prism likewise grows CUT_MARGIN past the outline and dips CUT_MARGIN into the
+    // body, so the union fuses through volume: filling a recess, its sides would otherwise lie on the recess
+    // walls and leave zero-volume sheets there (seen off-axis). Pulling an exposed face, that margin is a
+    // 0.01 mm lip around the new material, again far below print resolution.
     const depth = Math.abs(dist);
+    const footprint = cs.offset(CUT_MARGIN, 'Miter', 2);
     let prism = dist < 0
-        ? mod.Manifold.extrude(cs.offset(CUT_MARGIN, 'Miter', 2), depth + CUT_MARGIN).translate([0, 0, -depth])
-        : mod.Manifold.extrude(cs, depth + CUT_MARGIN).translate([0, 0, -CUT_MARGIN]);
+        ? mod.Manifold.extrude(footprint, depth + CUT_MARGIN).translate([0, 0, -depth])
+        : mod.Manifold.extrude(footprint, depth + CUT_MARGIN).translate([0, 0, -CUT_MARGIN]);
     // extrude builds z∈[0,h] along +local-z; the translates above place it at z∈[−depth, +margin] (push) or
     // [−margin, depth] (pull). Keep the RIGHT-HANDED frame (u, v, normal): flipping the normal for a push would
     // mirror the frame (negative determinant), which manifold collapses to nothing.

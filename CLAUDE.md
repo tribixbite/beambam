@@ -136,6 +136,12 @@ Running GUI apps (BambuStudio / wxWidgets 3.3) on termux-x11. These lessons were
   off the top edge) → reserve a tower slot in the same pack and rewrite `wipe_tower_x/y` (else **-102** on any
   dual-nozzle multi-material slice, even with the object on the bed). Component `p:path` is absolute
   (`/3D/...`); strip the leading slash to read the zip member.
+- **Mesh edit CSG (site `meshops.pushPull`): never let a tool face lie exactly on an existing face.** On an
+  off-origin, rotated part (every real plate part) the two round a hair apart and manifold keeps a 0-volume
+  double-sided sheet: a flush push left a 0.8 mm fin on the Yoto nametag's outer wall, a recess fill left
+  sheets on the recess walls. Both tools now overlap by `CUT_MARGIN` (0.01 mm). Axis-aligned fixtures at the
+  origin hide it: test with `nameplate(17, [102.3, 118.7])`, and check `genus`/`decompose().length`/zmax, not
+  only volume. Also: `LoadedModel.plates` is a plate COUNT, not an array (`partsOnPlate(model, n)`, 1-based).
 - **Daemon auth token**: `--auth-token` / `$X2D_AUTH_TOKEN`. On a **loopback** bind (127.0.0.1) none is
   needed (open); a **non-loopback** bind refuses to serve without one. There is no pre-existing token to
   fetch — you choose it: `beambam daemon --http 0.0.0.0:8765 --auth-token "$(openssl rand -hex 16)"
