@@ -33,6 +33,9 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
+      # svelte-kit sync + svelte-check (TypeScript in .ts AND .svelte files, plus templates). `bun run build`
+      # compiles components without type-checking them, so without this a type error in a .svelte file ships.
+      - run: bun run check
       # The /print page's logic (3MF/STL parsing, paint decoding, spool ranking, the daemon client).
       - run: bun test src/lib
       - run: bun run build

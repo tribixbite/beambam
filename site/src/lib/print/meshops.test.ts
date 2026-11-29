@@ -17,6 +17,7 @@ import {
     type ManifoldModule,
     type SimpleMesh,
 } from './meshops';
+import type { RegionCache } from './paintregion';
 
 let mod: ManifoldModule;
 let wasm: any;
@@ -31,12 +32,13 @@ const vol = (m: SimpleMesh): number =>
     new mod.Manifold(new mod.Mesh({ numProp: 3, vertProperties: m.positions, triVerts: m.indices })).volume();
 
 /** A nameplate: a 40×24×2 slab with a raised border frame (height 1.5, on top). Returns the mesh and the
- * triangle indices of the ring's top face (the "raised border" the user selects). */
-function nameplate(): { mesh: SimpleMesh; ringTop: Set<number> } {
+ * triangle indices of the ring's top face (the "raised border" the user selects). `rotZ` (degrees) and
+ * `at` place it off-axis like a real plate part, whose coordinates are not exactly representable. */
+function nameplate(rotZ = 0, at: [number, number] = [0, 0]): { mesh: SimpleMesh; ringTop: Set<number> } {
     const slab = mod.Manifold.cube([40, 24, 2], true);
     const outer = mod.Manifold.cube([40, 24, 1.5], true).translate([0, 0, 1.75]);
     const inner = mod.Manifold.cube([30, 16, 3], true).translate([0, 0, 1.75]);
-    const mesh = fromManifold(slab.add(outer.subtract(inner)));
+    const mesh = fromManifold(slab.add(outer.subtract(inner)).rotate([0, 0, rotZ]).translate([at[0], at[1], 0]));
     const p = mesh.positions;
     const idx = mesh.indices;
     const ringTop = new Set<number>();
@@ -86,17 +88,6 @@ describe('pushPull', () => {
         expect(vol(out)).toBeGreaterThan(2640 + 720 * 0.9); // ~ added another 2mm of the ring footprint
     });
 
-    test('flattenGap snaps fully flush to the background, not partway down the wall', () => {
-        const { mesh, ringTop } = nameplate();
-        // ring top at z=2.5, slab top (background) at z=1.0 → full drop is -1.5, ignoring the vertical walls.
-        const gap = flattenGap(mesh, ringTop);
-        expect(gap).not.toBeNull();
-        expect(gap!).toBeCloseTo(-1.5, 3);
-        // and applying it removes the whole ring (flush with the slab), matching pushPull(-1.5).
-        const out = pushPull(mod, mesh, ringTop, gap!);
-        expect(Math.round(vol(out))).toBe(1920);
-    });
-
     test('refuses a non-flat region', () => {
         // a corner of the slab: three faces with different normals
         const { mesh } = nameplate();
@@ -107,6 +98,81 @@ describe('pushPull', () => {
         } catch (e) {
             expect(String(e)).toMatch(/not flat|boundary/);
         }
+    });
+});
+
+/** Triangles of the nameplate whose normal is +Z at height z (the ring top at 2.5, the background at 1.0). */
+function upFacingAt(mesh: SimpleMesh, z: number): Set<number> {
+    const p = mesh.positions;
+    const idx = mesh.indices;
+    const out = new Set<number>();
+    for (let t = 0; t < idx.length / 3; t++) {
+        const a = idx[t * 3] * 3;
+        const b = idx[t * 3 + 1] * 3;
+        const c = idx[t * 3 + 2] * 3;
+        const nz = (p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a]);
+        if (nz > 0 && Math.abs(p[a + 2] - z) < 0.01 && Math.abs(p[b + 2] - z) < 0.01 && Math.abs(p[c + 2] - z) < 0.01) out.add(t);
+    }
+    return out;
+}
+
+describe('flattenGap', () => {
+    test('down: a raised border snaps fully flush to the background, past the wall', () => {
+        const { mesh, ringTop } = nameplate();
+        // ring top z=2.5, background (slab top) z=1.0: the full drop, not a mean partway down the wall
+        const gap = flattenGap(mesh, ringTop, { direction: 'down' });
+        expect(gap).not.toBeNull();
+        expect(gap!).toBeCloseTo(-1.5, 3);
+        expect(Math.round(vol(pushPull(mod, mesh, ringTop, gap!)))).toBe(1920); // the ring is gone, slab alone
+    });
+
+    test('flush leaves no zero-thickness skin where the cut meets the outer wall', () => {
+        // The cutter's side lay exactly on the plate's outer wall, so the subtract kept a 0-volume double-sided
+        // fin there (seen on the real Yoto nametag: 341 wall triangles still reaching the old border height).
+        for (const [rot, at] of [[0, [0, 0]], [17, [102.3, 118.7]]] as [number, [number, number]][]) {
+            const { mesh, ringTop } = nameplate(rot, at);
+            const out = pushPull(mod, mesh, ringTop, flattenGap(mesh, ringTop, { direction: 'down' })!);
+            let zmax = -Infinity;
+            for (let i = 2; i < out.positions.length; i += 3) zmax = Math.max(zmax, out.positions[i]);
+            expect(zmax).toBeCloseTo(1.0, 4); // nothing at all left above the background (z=1.0)
+            expect(Math.round(vol(out))).toBe(1920);
+        }
+    });
+
+    test('nearest picks the same level for the border', () => {
+        const { mesh, ringTop } = nameplate();
+        expect(flattenGap(mesh, ringTop)!).toBeCloseTo(-1.5, 3);
+    });
+
+    test('up: a recess fills to the surrounding level', () => {
+        const { mesh } = nameplate();
+        const floor = upFacingAt(mesh, 1.0); // the background inside the frame is a 1.5 mm recess
+        expect(floor.size).toBeGreaterThan(0);
+        const gap = flattenGap(mesh, floor, { direction: 'up' });
+        expect(gap!).toBeCloseTo(1.5, 3);
+        expect(Math.round(vol(pushPull(mod, mesh, floor, gap!)))).toBe(2640 + 30 * 16 * 1.5); // a solid block
+    });
+
+    test('up from the border top finds nothing (the plate bottom faces the other way)', () => {
+        const { mesh, ringTop } = nameplate();
+        expect(flattenGap(mesh, ringTop, { direction: 'up' })).toBeNull();
+    });
+
+    test('a single-triangle selection skips its coplanar neighbours instead of returning 0', () => {
+        const { mesh, ringTop } = nameplate();
+        const one = new Set([ringTop.values().next().value as number]);
+        expect(flattenGap(mesh, one, { direction: 'down' })!).toBeCloseTo(-1.5, 3);
+        expect(flattenGap(mesh, one)!).toBeCloseTo(-1.5, 3);
+    });
+
+    test('builds the edge map once into a supplied cache', () => {
+        const { mesh, ringTop } = nameplate();
+        const cache: RegionCache = {};
+        flattenGap(mesh, ringTop, { cache });
+        const edges = cache.edges;
+        expect(edges).toBeDefined();
+        flattenGap(mesh, ringTop, { direction: 'down', cache });
+        expect(cache.edges).toBe(edges);
     });
 });
 

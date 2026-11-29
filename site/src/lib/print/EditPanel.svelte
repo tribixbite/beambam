@@ -11,8 +11,8 @@
 </script>
 
 <script lang="ts">
-    import { regionAround, type PaintMode } from './paintregion';
-    import { planeOf, flattenGap } from './meshops';
+    import { regionAround, type PaintMode, type RegionCache } from './paintregion';
+    import { planeOf, flattenGap, type FlattenDirection } from './meshops';
     import {
         editCut,
         editPushPull,
@@ -43,10 +43,18 @@
     let dist = $state(1); // push/pull distance (mm)
     let busy = $state(false);
     let error = $state('');
+    let note = $state(''); // result of the last flatten (the distance it moved)
 
     let part = $state<PreviewPart | null>(null); // the selected part
     let tris = $state<Set<number>>(new Set()); // selected triangle indices
     const edited = new Set<PreviewPart>(); // parts whose geometry changed
+    /** Edge maps per part, shared by tap selection and flatten; dropped when a part's geometry changes. */
+    let caches = new WeakMap<PreviewPart, RegionCache>();
+    function cacheFor(p: PreviewPart): RegionCache {
+        let c = caches.get(p);
+        if (!c) caches.set(p, (c = {}));
+        return c;
+    }
 
     /** Triangle indices for a part (synthesise 0,1,2… when the mesh is non-indexed). */
     function indicesOf(p: PreviewPart): Uint32Array {
@@ -56,16 +64,16 @@
     /** Called by the page when the preview is tapped in edit mode. Selects the region around the tap. */
     export function pick(p: PreviewPart, face: number): void {
         const indices = indicesOf(p);
-        tris = regionTris({ positions: p.positions, indices }, face);
+        tris = regionTris({ positions: p.positions, indices }, face, cacheFor(p));
         part = p;
         onselect?.(p, tris);
         error = '';
+        note = '';
     }
 
-    function regionTris(mesh: { positions: Float32Array; indices: Uint32Array }, seed: number): Set<number> {
-        // lazy import keeps regionAround's edge map local to the call; mode/crease/brush drive the spread
-        // identical to the colour picker (shared code in paintregion.ts).
-        return regionAround(mesh, seed, mode, crease, undefined, undefined, brushRadius);
+    function regionTris(mesh: { positions: Float32Array; indices: Uint32Array }, seed: number, cache: RegionCache): Set<number> {
+        // mode/crease/brush drive the spread identically to the colour picker (shared code in paintregion.ts)
+        return regionAround(mesh, seed, mode, crease, cache, undefined, brushRadius);
     }
 
     const canEdit = $derived(!!part && tris.size > 0);
@@ -77,6 +85,7 @@
         p.positions = m.positions;
         p.indices = m.indices;
         p.normals = undefined;
+        caches.delete(p); // new triangles: the old edge map is stale
         edited.add(p);
         onapply?.(p, p);
         void next;
@@ -103,22 +112,23 @@
     function pushPullBy(d: number): void {
         if (!canEdit || !part) return;
         const indices = indicesOf(part);
+        note = '';
         void run(() => editPushPull({ positions: part!.positions, indices }, tris, d));
     }
 
-    /** Flatten the selected raised/recessed region to the nearest neighbouring level (the nameplate border). */
-    function flatten(): void {
+    /** Push/pull the selection flush with the nearest flat surface beyond it, in `direction`: `down` flattens a
+     * raised border onto its background, `up` fills a recess to the surrounding level. See meshops.flattenGap. */
+    function flatten(direction: FlattenDirection): void {
         if (!canEdit || !part) return;
         const p = part;
-        const indices = indicesOf(p);
-        // Snap flush with the nearest adjacent flat parallel surface (the background), ignoring the vertical
-        // walls — see flattenGap. The old mean-of-ring-vertices target sat partway down the wall.
-        const gap = flattenGap({ positions: p.positions, indices }, tris);
+        const mesh = { positions: p.positions, indices: indicesOf(p) };
+        const gap = flattenGap(mesh, tris, { direction, cache: cacheFor(p) });
         if (gap === null) {
-            error = 'no flat neighbouring surface to flatten to — enter a distance instead';
+            error = `no flat surface ${direction === 'up' ? 'above' : 'below'} the selection to flatten to — enter a distance instead`;
             return;
         }
-        void run(() => editPushPull({ positions: p.positions, indices }, tris, gap));
+        note = `Flattened ${direction} ${Math.abs(gap).toFixed(2)} mm`;
+        void run(() => editPushPull(mesh, tris, gap));
     }
 
     /** Bore a cylinder down through the selection centre (a quick hole). */
@@ -158,6 +168,8 @@
         part = null;
         tris = new Set();
         edited.clear();
+        caches = new WeakMap();
+        note = '';
     });
 </script>
 
@@ -186,7 +198,8 @@
             <button type="button" class="ep-op" disabled={!canEdit || busy} onclick={() => pushPullBy(-Math.abs(dist))}>Push in</button>
             <input class="ep-num" type="number" step="0.5" bind:value={dist} aria-label="distance mm" /> mm
             <button type="button" class="ep-op" disabled={!canEdit || busy} onclick={() => pushPullBy(Math.abs(dist))}>Pull out</button>
-            <button type="button" class="ep-op primary" disabled={!canEdit || busy} onclick={flatten}>Flatten to neighbour</button>
+            <button type="button" class="ep-op primary" disabled={!canEdit || busy} onclick={() => flatten('down')} title="Lower the selection flush with the surface below it (a raised border onto its background)">Flatten down</button>
+            <button type="button" class="ep-op" disabled={!canEdit || busy} onclick={() => flatten('up')} title="Raise the selection flush with the surface above it (fill a recess)">Flatten up</button>
         </div>
         <div class="ep-row">
             <span class="pp-legend">More</span>
@@ -198,7 +211,7 @@
         </div>
 
         {#if busy}<div class="pp-msg info">Working…</div>{/if}
-        {#if error}<div class="pp-msg warn">{error}</div>{/if}
+        {#if error}<div class="pp-msg warn">{error}</div>{:else if note && !busy}<div class="pp-msg info">{note}</div>{/if}
     </div>
 {/if}
 

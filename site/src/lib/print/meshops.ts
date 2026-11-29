@@ -12,7 +12,7 @@
  * re-meshing and keeps the result watertight.
  */
 
-import { ringAround } from './paintregion';
+import { ringAround, triangleNormal, type RegionCache } from './paintregion';
 
 export interface SimpleMesh {
     positions: Float32Array;
@@ -217,6 +217,9 @@ function loop2D(welded: { verts: Float32Array }, loop: number[], plane: Plane): 
 
 // --------------------------------------------------------------------------- operations
 
+/** Overlap (mm) a push/pull tool gets past the faces it would otherwise lie exactly on (see pushPull). */
+const CUT_MARGIN = 0.01;
+
 /** Push/pull the coplanar region `selected` (triangle indices into the ORIGINAL mesh) by `dist` mm along the
  * region normal: `dist > 0` pulls material out (union a prism), `dist < 0` pushes in (subtract a prism). The
  * prism's footprint is the region's boundary loops. Returns the new mesh. Throws if the region is not flat
@@ -242,11 +245,21 @@ export function pushPull(mod: ManifoldModule, mesh: SimpleMesh, selected: Set<nu
         return d === twod[0] ? pts : (Math.sign(d.area) === outerSign ? pts.slice().reverse() : pts);
     });
     const cs = new mod.CrossSection(polys, 'EvenOdd');
-    let prism = mod.Manifold.extrude(cs, Math.abs(dist));
-    // extrude builds z∈[0,|dist|] along +local-z. Keep the RIGHT-HANDED frame (u, v, normal) — flipping the
-    // normal for a push would mirror the frame (negative determinant), which manifold collapses to nothing —
-    // and instead shift the prism inward (−normal) for a push so it occupies z∈[−|dist|, 0].
-    if (dist < 0) prism = prism.translate([0, 0, -Math.abs(dist)]);
+    // A cutter/filler face lying exactly on an existing face is the classic CSG trap: rounding (the part is
+    // rarely axis-aligned at the origin) puts the two a hair apart, and the boolean keeps a zero-volume,
+    // double-sided sheet there (the real Yoto nametag kept a 0.8 mm-tall fin along its outer wall after a flush
+    // push). So a PUSH cutter grows CUT_MARGIN past the outline and above the face, keeping only its floor exact
+    // (the target depth). Where the outline borders a wall or drop that margin is air; where it borders more of
+    // the same flat face (a pocket pushed into a larger top) the pocket comes out 2×CUT_MARGIN wider, far below
+    // print resolution. A PULL prism instead
+    // dips CUT_MARGIN into the body so the union fuses through volume, not across a coincident face.
+    const depth = Math.abs(dist);
+    let prism = dist < 0
+        ? mod.Manifold.extrude(cs.offset(CUT_MARGIN, 'Miter', 2), depth + CUT_MARGIN).translate([0, 0, -depth])
+        : mod.Manifold.extrude(cs, depth + CUT_MARGIN).translate([0, 0, -CUT_MARGIN]);
+    // extrude builds z∈[0,h] along +local-z; the translates above place it at z∈[−depth, +margin] (push) or
+    // [−margin, depth] (pull). Keep the RIGHT-HANDED frame (u, v, normal): flipping the normal for a push would
+    // mirror the frame (negative determinant), which manifold collapses to nothing.
     prism = prism.transform(frameMatrix(plane.u, plane.v, plane.normal, plane.origin));
     const body = toManifold(mod, mesh);
     const out = dist > 0 ? body.add(prism) : body.subtract(prism);
@@ -270,56 +283,68 @@ export function flattenTo(mod: ManifoldModule, mesh: SimpleMesh, selected: Set<n
     return pushPull(mod, mesh, selected, signedGap);
 }
 
-/** Signed distance to snap a selected flat region flush with its nearest adjacent *flat parallel* surface —
- * the SketchUp push/pull behaviour. Returns a value to pass to {@link flattenTo}/{@link pushPull} (negative =
- * push down). Ring triangles that are walls (normal perpendicular to the region) are ignored so the target is
- * the real background level, not a mean that sits partway down the wall. `null` when no flat neighbour exists.
- * `parallelTol` is the max 1−|cosθ| between a neighbour face and the region (default ~11°). */
-export function flattenGap(mesh: SimpleMesh, selected: Set<number>, parallelTol = 0.02): number | null {
+/** Which way {@link flattenGap} may move the selection: `down` (into the part, a negative gap — flattening a
+ * raised border), `up` (out of the part — filling a recess), or `nearest` (whichever flat level is closer). */
+export type FlattenDirection = 'down' | 'up' | 'nearest';
+
+/** Options for {@link flattenGap}. */
+export interface FlattenGapOptions {
+    /** Allowed directions of travel (default `nearest`). */
+    direction?: FlattenDirection;
+    /** Max 1−cosθ between a candidate face and the region normal (default 0.02 ≈ 11°). */
+    parallelTol?: number;
+    /** Gaps smaller than this (mm) are a coplanar continuation of the selection, not a target (default 1e-3). */
+    minGap?: number;
+    /** BFS rings to search before giving up (default 16; each ring crosses one row of wall triangles). */
+    maxRings?: number;
+    /** Per-mesh edge-map cache from paintregion, so repeated flattens do not rebuild it. */
+    cache?: RegionCache;
+}
+
+/** Signed distance (mm, along the region normal; negative = push into the part) that brings a selected flat
+ * region flush with the nearest flat surface beyond it — SketchUp push/pull. Pass the result to
+ * {@link pushPull}/{@link flattenTo}.
+ *
+ * The surface to sit flush with is usually not edge-adjacent: a raised border meets its background through a
+ * vertical wall. So the search grows outward ring by ring from the selection, crossing faces that are not
+ * candidates (walls, slopes), and stops at the first ring holding a candidate: a face that faces the SAME way as
+ * the region (an underside facing the opposite way is never a target), whose level is at least `minGap` away and
+ * on an allowed side. Of the candidates in that ring the nearest level wins. Returns `null` when none is found. */
+export function flattenGap(mesh: SimpleMesh, selected: Set<number>, opts: FlattenGapOptions = {}): number | null {
+    const { direction = 'nearest', parallelTol = 0.02, minGap = 1e-3, maxRings = 16, cache } = opts;
+    if (!selected.size) return null;
     const region = planeOf(mesh, selected);
     const pos = mesh.positions;
     const idx = mesh.indices;
-    const heightOf = (v: number) =>
-        (pos[v * 3] - region.origin[0]) * region.normal[0]
-        + (pos[v * 3 + 1] - region.origin[1]) * region.normal[1]
-        + (pos[v * 3 + 2] - region.origin[2]) * region.normal[2];
-    const triNormal = (t: number): [number, number, number] => {
-        const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
-        const abx = pos[b * 3] - pos[a * 3], aby = pos[b * 3 + 1] - pos[a * 3 + 1], abz = pos[b * 3 + 2] - pos[a * 3 + 2];
-        const acx = pos[c * 3] - pos[a * 3], acy = pos[c * 3 + 1] - pos[a * 3 + 1], acz = pos[c * 3 + 2] - pos[a * 3 + 2];
-        const nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
-        const len = Math.hypot(nx, ny, nz) || 1;
-        return [nx / len, ny / len, nz / len];
-    };
-    const isParallel = (t: number): boolean => {
-        const nrm = triNormal(t);
-        const dot = Math.abs(nrm[0] * region.normal[0] + nrm[1] * region.normal[1] + nrm[2] * region.normal[2]);
-        return 1 - dot <= parallelTol;
-    };
+    const [nx, ny, nz] = region.normal;
+    const [ox, oy, oz] = region.origin;
+    /** Mean signed height of triangle t above the region plane. */
     const levelOf = (t: number): number => {
         let h = 0;
-        for (let k = 0; k < 3; k++) h += heightOf(idx[t * 3 + k]);
+        for (let k = 0; k < 3; k++) {
+            const v = idx[t * 3 + k] * 3;
+            h += (pos[v] - ox) * nx + (pos[v + 1] - oy) * ny + (pos[v + 2] - oz) * nz;
+        }
         return h / 3;
     };
-    // The adjacent flat surface (the background) is not edge-adjacent to a raised region: the vertical wall
-    // sits between them. Grow the selection ring by ring, skipping wall faces, until a ring first yields flat
-    // faces parallel to the region — those are the background. Take the nearest such level (SketchUp push/pull).
+    const allowed = (gap: number): boolean =>
+        Math.abs(gap) >= minGap && (direction === 'nearest' || (direction === 'down' ? gap < 0 : gap > 0));
+
     const visited = new Set<number>(selected);
-    let frontier = selected;
-    for (let step = 0; step < 8 && frontier.size; step++) {
-        const ring = ringAround(mesh, visited);
-        const levels: number[] = [];
-        const next = new Set<number>();
-        for (const t of ring) {
-            if (visited.has(t)) continue;
+    let frontier: Set<number> = selected;
+    for (let ring = 0; ring < maxRings && frontier.size; ring++) {
+        const next = new Set<number>(); // triangles first reached in this ring
+        let best: number | null = null;
+        for (const t of ringAround(mesh, frontier, cache)) {
+            if (visited.has(t)) continue; // already searched (an earlier ring, or the selection)
+            visited.add(t);
             next.add(t);
-            if (isParallel(t)) levels.push(levelOf(t));
+            const [ax, ay, az] = triangleNormal(pos, idx, t);
+            if (1 - (ax * nx + ay * ny + az * nz) > parallelTol) continue; // wall, slope or underside
+            const gap = levelOf(t);
+            if (allowed(gap) && (best === null || Math.abs(gap) < Math.abs(best))) best = gap;
         }
-        if (levels.length) {
-            // Nearest flat level by absolute distance (a raised region pushes down, a recess pulls up).
-            return levels.reduce((best, l) => (Math.abs(l) < Math.abs(best) ? l : best), levels[0]);
-        }
-        for (const t of next) visited.add(t);
+        if (best !== null) return best;
         frontier = next;
     }
     return null;

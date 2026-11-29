@@ -5,12 +5,21 @@ All notable changes to this project.
 ## [Unreleased]
 
 ### Fixed
-- **"Flatten to neighbour" now snaps fully flush to the background.** It averaged the immediate ring of
-  neighbour vertices, which for a raised border is the vertical *wall* joining it to the background, so the
-  border only dropped a fraction (~0.27 mm of 0.8 mm). New `flattenGap` grows the selection ring by ring,
-  skipping wall faces, until it reaches the first faces *parallel* to the region (the background), and snaps
-  to the nearest such level — matching SketchUp push/pull. Verified: the Yoto nameplate border flattens
-  flush with the text background (unit test: gap −1.5 mm removes the whole ring).
+- **Flatten snaps fully flush, with an explicit direction (Flatten down / Flatten up).** "Flatten to
+  neighbour" averaged the immediate ring of neighbour vertices, which for a raised border is the vertical
+  *wall* joining it to the background, so the Yoto nameplate border dropped ~0.27 mm of its 0.8 mm.
+  `meshops.flattenGap` now searches outward ring by ring past walls and slopes to the first flat face that
+  faces the same way as the selection (an underside is never a target), skips coplanar neighbours (a one-face
+  selection used to get a 0 mm no-op), and honours a direction: **Flatten down** lowers a raised border onto
+  its background, **Flatten up** fills a recess. The panel reports the distance moved, and the edge map is
+  built once per part and reused (it was rebuilt on every search ring).
+- **Push/pull no longer leaves a zero-thickness skin.** A push cutter whose side lay exactly on an existing
+  wall (the nametag border's outer edge) left a 0-volume, double-sided 0.8 mm fin there after the subtract,
+  because an off-origin part's coordinates round the two faces a hair apart. The cutter now overlaps 0.01 mm
+  past the outline and above the face (its floor stays exact), and a pull prism dips 0.01 mm into the body.
+  Live reslice of the Yoto nametag through the page's own code (bs-bionic, X2D): unedited 3.720 g / 1575 s;
+  the old partial flatten (−0.267 mm) 3.577 g / 1489 s; flush (−0.800 mm) **3.425 g / 1392 s**, with every
+  up-facing face of the part at the background level (z 2.50) and nothing above it.
 
 ### Fixed
 - **Mesh edit now reaches the slice for multi-plate models.** Editing a plate of a multi-plate project
@@ -18,7 +27,8 @@ All notable changes to this project.
   mesh: `shownModel` is a `$derived` that re-runs `partsOnPlate` and hands back fresh, unedited part
   objects by slice time, so the in-place edit was lost. `sliceInput` now serialises the actually-edited
   parts (`editInfo.parts`), matched by a stable key, so the edit always reaches the daemon. Verified with
-  a real slice: the flattened nameplate now slices to 3.58 g (border removed) vs 3.72 g unedited.
+  a real slice: the edited nameplate slices to 3.58 g vs 3.72 g unedited (that edit was the old partial
+  flatten — a third of the border; the flush flatten above gives 3.43 g).
 
 ### Fixed
 - **Mesh edit mode: a multi-part model slices after editing.** A plate whose object is an assembly of
