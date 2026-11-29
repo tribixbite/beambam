@@ -153,7 +153,7 @@ def test_install_flattens_an_already_installed_tree_that_lacks_full_profiles(tmp
     monkeypatch.setattr(si, "release", lambda tag: {"tag_name": "v9", "assets": [{"name": "x"}]})
     monkeypatch.setattr(si, "pick_asset", lambda assets: assets[0])
     monkeypatch.setattr(si, "download", lambda *a, **k: pytest.fail("downloaded when a tree was already present"))
-    man = si.install("v9", progress=lambda _: None)
+    si.install("v9", progress=lambda _: None)
     flat = json.loads((prof / "machine_full" / f"{si.X2D_MACHINE}.json").read_text())
     assert flat["a"] == 1 and flat["b"] == 2 and "inherits" not in flat
     assert ss.slicer_status(tmp_path / "no-checkout")["ready"] is True
