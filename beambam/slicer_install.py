@@ -254,6 +254,12 @@ def install(tag: str = DEFAULT_TAG, force: bool = False,
         except SlicerInstallError:
             pass                                    # half-gone: unpack it again
         else:
+            # Write any flattened profiles the existing tree lacks. A tree restored from an older cache (or an
+            # older beambam that did not flatten) is missing the *_full folders the command line loads presets
+            # from; without this the slicer is "not ready" on every cache hit. Flattening is idempotent.
+            if missing(profiles):
+                progress(f"Writing the flattened profiles it lacks ({', '.join(missing(profiles))})…")
+                flatten(profiles)
             man = _manifest(version, exe, profiles, asset)
             _write_manifest(manifest_path, man)
             progress(f"Bambu Studio {version} is already installed ({exe})")

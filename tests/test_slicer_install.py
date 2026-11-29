@@ -137,6 +137,28 @@ def test_install_unpacks_flattens_and_becomes_the_slicer(tmp_path, monkeypatch):
     assert si.remove() and sp.downloaded_slicer() is None
 
 
+def test_install_flattens_an_already_installed_tree_that_lacks_full_profiles(tmp_path, monkeypatch):
+    # A cache (CI) or older beambam leaves the version tree on disk WITHOUT the *_full folders. install()
+    # must write them on the already-installed path, not only on a fresh download, and without downloading.
+    monkeypatch.setenv("BEAMBAM_HOME", str(tmp_path / "home"))
+    for var in ("BAMBU_STUDIO", "X2D_BS_BIN"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(sp, "REPO_ROOT", tmp_path / "no-checkout")      # no phone build in the way
+    app = si.slicer_root() / "v9" / "squashfs-root"
+    (app / "bin").mkdir(parents=True)
+    (app / "AppRun").write_text("#!/bin/sh\n")
+    (app / "bin" / "bambu-studio").write_text("")
+    prof = _profiles(app)
+    assert not (prof / "machine_full").exists()                        # the cache lacks it
+    monkeypatch.setattr(si, "release", lambda tag: {"tag_name": "v9", "assets": [{"name": "x"}]})
+    monkeypatch.setattr(si, "pick_asset", lambda assets: assets[0])
+    monkeypatch.setattr(si, "download", lambda *a, **k: pytest.fail("downloaded when a tree was already present"))
+    man = si.install("v9", progress=lambda _: None)
+    flat = json.loads((prof / "machine_full" / f"{si.X2D_MACHINE}.json").read_text())
+    assert flat["a"] == 1 and flat["b"] == 2 and "inherits" not in flat
+    assert ss.slicer_status(tmp_path / "no-checkout")["ready"] is True
+
+
 def test_no_slicer_says_how_to_get_one(tmp_path, monkeypatch):
     monkeypatch.setenv("BEAMBAM_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(sp, "REPO_ROOT", tmp_path)
