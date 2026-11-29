@@ -474,16 +474,26 @@
         if (canEdit && editInfo?.dirty) {
             const { writeEdited3mf } = await import('$lib/print/edited3mf');
             const src3 = shownModel ?? model!;
-            const parts = src3.parts.map((p) => ({
-                positions: p.positions,
-                indices: p.indices ?? Uint32Array.from({ length: p.positions.length / 3 }, (_, i) => i),
-                filament: p.filament,
-                name: p.name,
-                // Parts of one assembly (a two-colour nameplate's base + raised text) share a build-item
-                // id; writeEdited3mf groups them into one object so the slicer never sees overlapping
-                // separate objects (bs-bionic -101). Fall back to objectId, then name.
-                group: p.buildObjectId ?? p.objectId ?? p.name,
-            }));
+            // The edit mutates the preview part objects in place, but `shownModel` is a $derived that can
+            // re-run `partsOnPlate` and hand back FRESH, unedited part objects by slice time (a multi-plate
+            // model re-centres each plate). The actually-edited parts are the ones EditPanel reports in
+            // `editInfo.parts`; prefer them, matched by a stable key, so the edit always reaches the slice.
+            const partKey = (p: { buildObjectId?: string; objectId?: string; name: string }) =>
+                `${p.buildObjectId ?? ''}|${p.objectId ?? ''}|${p.name}`;
+            const edited = new Map((editInfo.parts ?? []).map((p) => [partKey(p), p]));
+            const parts = src3.parts.map((shown) => {
+                const p = edited.get(partKey(shown)) ?? shown;
+                return {
+                    positions: p.positions,
+                    indices: p.indices ?? Uint32Array.from({ length: p.positions.length / 3 }, (_, i) => i),
+                    filament: p.filament,
+                    name: p.name,
+                    // Parts of one assembly (a two-colour nameplate's base + raised text) share a build-item
+                    // id; writeEdited3mf groups them into one object so the slicer never sees overlapping
+                    // separate objects (bs-bionic -101). Fall back to objectId, then name.
+                    group: p.buildObjectId ?? p.objectId ?? p.name,
+                };
+            });
             blob = await writeEdited3mf(parts, {
                 filaments: model!.filaments.map((f) => ({ colour: f.colour, type: f.type ?? 'PLA' })),
                 bed: model!.bed,

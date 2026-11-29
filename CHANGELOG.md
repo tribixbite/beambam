@@ -5,6 +5,14 @@ All notable changes to this project.
 ## [Unreleased]
 
 ### Fixed
+- **Mesh edit now reaches the slice for multi-plate models.** Editing a plate of a multi-plate project
+  (e.g. flattening the Yoto nameplate's raised border) applied in the preview but sliced the *unedited*
+  mesh: `shownModel` is a `$derived` that re-runs `partsOnPlate` and hands back fresh, unedited part
+  objects by slice time, so the in-place edit was lost. `sliceInput` now serialises the actually-edited
+  parts (`editInfo.parts`), matched by a stable key, so the edit always reaches the daemon. Verified with
+  a real slice: the flattened nameplate now slices to 3.58 g (border removed) vs 3.72 g unedited.
+
+### Fixed
 - **Mesh edit mode: a multi-part model slices after editing.** A plate whose object is an assembly of
   several coloured volumes (e.g. a two-colour nameplate: base + raised text) failed to slice after any edit
   with **code -101** ("gcode path conflicts found between … and …"): `writeEdited3mf` wrote each volume as a
