@@ -35,6 +35,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -426,7 +427,9 @@ def add_subparser(sub: "argparse._SubParsersAction"
 _MODEL_PATH = "3D/3dmodel.model"
 _SETTINGS_PATH = "Metadata/model_settings.config"
 # Per object id, one (dx, dy) translation per wanted copy; an empty list drops the object.
-QuantitySpec = dict[str, list[tuple[float, float]]]
+# Mapping (not dict) so a caller's dict with tuple-of-tuples values fits (dict value type is invariant);
+# Sequence so the per-object offsets may be tuples (SliceOptions) or lists.
+QuantitySpec = Mapping[str, Sequence[tuple[float, float]]]
 _ITEM_RE = re.compile(r"<item\b[^>]*/>")
 _BUILD_RE = re.compile(r"<build\b[^>]*>.*?</build>", re.S)
 _NUMBERED_ASSET = re.compile(r"Metadata/(plate|top|pick|plate_no_light)_(\d+)\.(json|png)$")
@@ -657,17 +660,17 @@ def extract_plate(src: Path, dst: Path, plate: int = 1, spec: QuantitySpec | Non
             k = md.get("key")
             if k in _SKIP_PLATE_META:
                 continue
-            e = ET.SubElement(np, "metadata")
-            e.set("key", k or "")
-            e.set("value", "1" if k == "plater_id" else (md.get("value") or ""))
+            el = ET.SubElement(np, "metadata")
+            el.set("key", k or "")
+            el.set("value", "1" if k == "plater_id" else (md.get("value") or ""))
         counts: dict[str, int] = {}
         for oid in kept:
             for inst in range(len(copies_of(oid))):
                 mi = ET.SubElement(np, "model_instance")
                 for key, val in (("object_id", oid), ("instance_id", str(inst))):
-                    e = ET.SubElement(mi, "metadata")
-                    e.set("key", key)
-                    e.set("value", val)
+                    el = ET.SubElement(mi, "metadata")
+                    el.set("key", key)
+                    el.set("value", val)
         new_ms = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(new, encoding="unicode")
 
         # New <build>: each wanted object placed on the bed from its real geometry (a multi-plate project
@@ -691,7 +694,7 @@ def extract_plate(src: Path, dst: Path, plate: int = 1, spec: QuantitySpec | Non
             try:
                 ps = json.loads(ps_raw)
                 if str(_first(ps.get("enable_prime_tower"), "0")).lower() not in ("0", "", "false"):
-                    tower_pw = float(_first(ps.get("prime_tower_width"), 35.0) or 35.0)
+                    tower_pw = float(str(_first(ps.get("prime_tower_width"), 35.0) or 35.0))
             except (ValueError, TypeError):
                 tower_pw = 0.0
         tower_pos: list[tuple[float, float]] = []  # [(wipe_tower_x, wipe_tower_y)] once packed
@@ -779,11 +782,12 @@ def extract_plate(src: Path, dst: Path, plate: int = 1, spec: QuantitySpec | Non
             try:
                 ps = json.loads(ps_raw)
                 tx, ty = tower_pos[0]
-                for key, val in (("wipe_tower_x", tx), ("wipe_tower_y", ty)):
-                    if isinstance(ps.get(key), list):
-                        ps[key] = [_fmt_num(val)] * len(ps[key])
-                    elif key in ps:
-                        ps[key] = _fmt_num(val)
+                pairs: list[tuple[str, float]] = [("wipe_tower_x", tx), ("wipe_tower_y", ty)]
+                for tk, tv in pairs:  # tk/tv, not key/val: those are str elsewhere in this function (mypy)
+                    if isinstance(ps.get(tk), list):
+                        ps[tk] = [_fmt_num(tv)] * len(ps[tk])
+                    elif tk in ps:
+                        ps[tk] = _fmt_num(tv)
                 new_ps = json.dumps(ps)
             except (ValueError, TypeError):
                 new_ps = ps_raw

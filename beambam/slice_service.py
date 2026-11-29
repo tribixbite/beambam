@@ -326,7 +326,7 @@ def slice_project(src: Path, out_dir: Path, *, timeout: float = SLICE_TIMEOUT_S,
             # profile for MESH_PRINTER regardless.
             from beambam.project_sync import adopt_project
             grown = out_dir / f"grown_{src.name}"
-            settings = adopt_project(src, grown, prof, [tuple(s) for s in ropts.spools])
+            settings = adopt_project(src, grown, prof, list(ropts.spools))
             model = grown
             n = len(settings.get("filament_settings_id") or []) or n
         cmd += mesh_args(prof, ropts, out_dir, n_filaments=n, keep=settings, arrange=False)
