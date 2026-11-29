@@ -5,6 +5,7 @@ import {
     boolean,
     boxTool,
     cylinderTool,
+    flattenGap,
     fromManifold,
     planeOf,
     pushPull,
@@ -83,6 +84,17 @@ describe('pushPull', () => {
         const { mesh, ringTop } = nameplate();
         const out = pushPull(mod, mesh, ringTop, 2); // pull the ring top up 2 mm
         expect(vol(out)).toBeGreaterThan(2640 + 720 * 0.9); // ~ added another 2mm of the ring footprint
+    });
+
+    test('flattenGap snaps fully flush to the background, not partway down the wall', () => {
+        const { mesh, ringTop } = nameplate();
+        // ring top at z=2.5, slab top (background) at z=1.0 → full drop is -1.5, ignoring the vertical walls.
+        const gap = flattenGap(mesh, ringTop);
+        expect(gap).not.toBeNull();
+        expect(gap!).toBeCloseTo(-1.5, 3);
+        // and applying it removes the whole ring (flush with the slab), matching pushPull(-1.5).
+        const out = pushPull(mod, mesh, ringTop, gap!);
+        expect(Math.round(vol(out))).toBe(1920);
     });
 
     test('refuses a non-flat region', () => {

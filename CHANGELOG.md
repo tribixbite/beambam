@@ -5,6 +5,14 @@ All notable changes to this project.
 ## [Unreleased]
 
 ### Fixed
+- **"Flatten to neighbour" now snaps fully flush to the background.** It averaged the immediate ring of
+  neighbour vertices, which for a raised border is the vertical *wall* joining it to the background, so the
+  border only dropped a fraction (~0.27 mm of 0.8 mm). New `flattenGap` grows the selection ring by ring,
+  skipping wall faces, until it reaches the first faces *parallel* to the region (the background), and snaps
+  to the nearest such level — matching SketchUp push/pull. Verified: the Yoto nameplate border flattens
+  flush with the text background (unit test: gap −1.5 mm removes the whole ring).
+
+### Fixed
 - **Mesh edit now reaches the slice for multi-plate models.** Editing a plate of a multi-plate project
   (e.g. flattening the Yoto nameplate's raised border) applied in the preview but sliced the *unedited*
   mesh: `shownModel` is a `$derived` that re-runs `partsOnPlate` and hands back fresh, unedited part

@@ -12,6 +12,8 @@
  * re-meshing and keeps the result watertight.
  */
 
+import { ringAround } from './paintregion';
+
 export interface SimpleMesh {
     positions: Float32Array;
     indices: Uint32Array;
@@ -266,6 +268,61 @@ function frameMatrix(u: number[], v: number[], w: number[], origin: number[]): n
  * push/pull with that exact distance; separated so the UI can compute the snap target. */
 export function flattenTo(mod: ManifoldModule, mesh: SimpleMesh, selected: Set<number>, signedGap: number): SimpleMesh {
     return pushPull(mod, mesh, selected, signedGap);
+}
+
+/** Signed distance to snap a selected flat region flush with its nearest adjacent *flat parallel* surface —
+ * the SketchUp push/pull behaviour. Returns a value to pass to {@link flattenTo}/{@link pushPull} (negative =
+ * push down). Ring triangles that are walls (normal perpendicular to the region) are ignored so the target is
+ * the real background level, not a mean that sits partway down the wall. `null` when no flat neighbour exists.
+ * `parallelTol` is the max 1−|cosθ| between a neighbour face and the region (default ~11°). */
+export function flattenGap(mesh: SimpleMesh, selected: Set<number>, parallelTol = 0.02): number | null {
+    const region = planeOf(mesh, selected);
+    const pos = mesh.positions;
+    const idx = mesh.indices;
+    const heightOf = (v: number) =>
+        (pos[v * 3] - region.origin[0]) * region.normal[0]
+        + (pos[v * 3 + 1] - region.origin[1]) * region.normal[1]
+        + (pos[v * 3 + 2] - region.origin[2]) * region.normal[2];
+    const triNormal = (t: number): [number, number, number] => {
+        const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+        const abx = pos[b * 3] - pos[a * 3], aby = pos[b * 3 + 1] - pos[a * 3 + 1], abz = pos[b * 3 + 2] - pos[a * 3 + 2];
+        const acx = pos[c * 3] - pos[a * 3], acy = pos[c * 3 + 1] - pos[a * 3 + 1], acz = pos[c * 3 + 2] - pos[a * 3 + 2];
+        const nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        return [nx / len, ny / len, nz / len];
+    };
+    const isParallel = (t: number): boolean => {
+        const nrm = triNormal(t);
+        const dot = Math.abs(nrm[0] * region.normal[0] + nrm[1] * region.normal[1] + nrm[2] * region.normal[2]);
+        return 1 - dot <= parallelTol;
+    };
+    const levelOf = (t: number): number => {
+        let h = 0;
+        for (let k = 0; k < 3; k++) h += heightOf(idx[t * 3 + k]);
+        return h / 3;
+    };
+    // The adjacent flat surface (the background) is not edge-adjacent to a raised region: the vertical wall
+    // sits between them. Grow the selection ring by ring, skipping wall faces, until a ring first yields flat
+    // faces parallel to the region — those are the background. Take the nearest such level (SketchUp push/pull).
+    const visited = new Set<number>(selected);
+    let frontier = selected;
+    for (let step = 0; step < 8 && frontier.size; step++) {
+        const ring = ringAround(mesh, visited);
+        const levels: number[] = [];
+        const next = new Set<number>();
+        for (const t of ring) {
+            if (visited.has(t)) continue;
+            next.add(t);
+            if (isParallel(t)) levels.push(levelOf(t));
+        }
+        if (levels.length) {
+            // Nearest flat level by absolute distance (a raised region pushes down, a recess pulls up).
+            return levels.reduce((best, l) => (Math.abs(l) < Math.abs(best) ? l : best), levels[0]);
+        }
+        for (const t of next) visited.add(t);
+        frontier = next;
+    }
+    return null;
 }
 
 /** Boolean the mesh with another solid: 'subtract' (cut a hole/notch), 'union' (weld on), 'intersect'. */

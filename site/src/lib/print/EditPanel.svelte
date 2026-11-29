@@ -11,8 +11,8 @@
 </script>
 
 <script lang="ts">
-    import { regionAround, ringAround, type PaintMode } from './paintregion';
-    import { planeOf } from './meshops';
+    import { regionAround, type PaintMode } from './paintregion';
+    import { planeOf, flattenGap } from './meshops';
     import {
         editCut,
         editPushPull,
@@ -111,26 +111,13 @@
         if (!canEdit || !part) return;
         const p = part;
         const indices = indicesOf(p);
-        const region = planeOf({ positions: p.positions, indices }, tris);
-        // neighbours just outside the selection → their height along the region normal is the target level
-        const ring = ringAround({ positions: p.positions, indices }, tris);
-        let sum = 0;
-        let n = 0;
-        for (const t of ring) {
-            if (tris.has(t)) continue;
-            for (let k = 0; k < 3; k++) {
-                const v = indices[t * 3 + k];
-                sum += (p.positions[v * 3] - region.origin[0]) * region.normal[0]
-                    + (p.positions[v * 3 + 1] - region.origin[1]) * region.normal[1]
-                    + (p.positions[v * 3 + 2] - region.origin[2]) * region.normal[2];
-                n++;
-            }
-        }
-        if (!n) {
-            error = 'no neighbouring surface to flatten to — enter a distance instead';
+        // Snap flush with the nearest adjacent flat parallel surface (the background), ignoring the vertical
+        // walls — see flattenGap. The old mean-of-ring-vertices target sat partway down the wall.
+        const gap = flattenGap({ positions: p.positions, indices }, tris);
+        if (gap === null) {
+            error = 'no flat neighbouring surface to flatten to — enter a distance instead';
             return;
         }
-        const gap = sum / n; // signed distance from the region plane to the neighbours (negative = push down)
         void run(() => editPushPull({ positions: p.positions, indices }, tris, gap));
     }
 
