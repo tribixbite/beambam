@@ -147,6 +147,50 @@ describe('writeEdited3mf round-trips through loadModel', () => {
     });
 });
 
+describe('writeEdited3mf groups assembly parts into one object', () => {
+    // A two-colour nameplate: base + raised text overlap in space. Slicing them as SEPARATE objects
+    // makes bs-bionic -101 ("gcode path conflicts"); as parts of ONE object they print fine.
+    const GROUPED: EditedPart[] = [
+        { ...cube(100, 100, 0, 20, 1, 'NameTag'), group: 'asm' },
+        { ...cube(105, 105, 1, 10, 2, 'text'), group: 'asm' }
+    ];
+
+    test('shared group → one build item, one container object of component volumes', async () => {
+        const files = await entries(await writeEdited3mf(GROUPED, META));
+        const model = files['3D/3dmodel.model'];
+        // Two mesh volumes (ids 1, 2) plus one container (id 3) that composes them.
+        expect(model.match(/<object id="\d+" type="model">/g)).toEqual([
+            '<object id="1" type="model">',
+            '<object id="2" type="model">',
+            '<object id="3" type="model">'
+        ]);
+        expect(model.match(/<component objectid="\d+"[^>]*>/g)).toEqual([
+            '<component objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>',
+            '<component objectid="2" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>'
+        ]);
+        // Only the container is built — so the slicer sees one object, not two overlapping ones.
+        expect(model.match(/<item [^>]*>/g)).toEqual([
+            '<item objectid="3" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>'
+        ]);
+
+        const settings = files['Metadata/model_settings.config'];
+        expect(settings.match(/<object id="\d+">/g)).toEqual(['<object id="3">']);
+        expect(settings.match(/<part id="\d+"/g)).toEqual(['<part id="1"', '<part id="2"']);
+        expect(settings.match(/<model_instance>/g)).toHaveLength(1);
+        // Each volume keeps its own filament.
+        expect(settings).toContain('<part id="1" subtype="normal_part">');
+        expect(settings.match(/key="extruder" value="2"/g)?.length).toBeGreaterThanOrEqual(1);
+    });
+
+    test('grouped parts round-trip to the same two meshes and filaments', async () => {
+        const model = await loadModel('edited.3mf', await writeEdited3mf(GROUPED, META));
+        expect(model.parts).toHaveLength(2);
+        expect(model.parts.map((p) => p.filament)).toEqual([1, 2]);
+        expect(model.triangles).toBe(24);
+        model.parts.forEach((p) => expect(p.plate).toBe(1));
+    });
+});
+
 describe('writeEdited3mf refuses what it cannot write', () => {
     test('no parts, no filaments, a filament the model lacks, a broken mesh', async () => {
         await expect(writeEdited3mf([], META)).rejects.toThrow('no parts');

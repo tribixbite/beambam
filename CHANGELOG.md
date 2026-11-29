@@ -4,6 +4,15 @@ All notable changes to this project.
 
 ## [Unreleased]
 
+### Fixed
+- **Mesh edit mode: a multi-part model slices after editing.** A plate whose object is an assembly of
+  several coloured volumes (e.g. a two-colour nameplate: base + raised text) failed to slice after any edit
+  with **code -101** ("gcode path conflicts found between … and …"): `writeEdited3mf` wrote each volume as a
+  separate top-level `<object>`, so the slicer saw overlapping, colliding objects. Parts that share a
+  build-item id (one assembly) are now written as one `<object>` composed of `<components>`, with a `<part>`
+  per volume keeping its own filament — the slicer prints it as a single object. Verified with a real
+  bs-bionic slice of the Yoto nameplate (edited → 3.7 g, previously -101). Found by the live edit-mode test.
+
 ## v1.10.1 — multi-plate & multi-material slicing (2026-11-28)
 
 ### Fixed

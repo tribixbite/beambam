@@ -479,6 +479,10 @@
                 indices: p.indices ?? Uint32Array.from({ length: p.positions.length / 3 }, (_, i) => i),
                 filament: p.filament,
                 name: p.name,
+                // Parts of one assembly (a two-colour nameplate's base + raised text) share a build-item
+                // id; writeEdited3mf groups them into one object so the slicer never sees overlapping
+                // separate objects (bs-bionic -101). Fall back to objectId, then name.
+                group: p.buildObjectId ?? p.objectId ?? p.name,
             }));
             blob = await writeEdited3mf(parts, {
                 filaments: model!.filaments.map((f) => ({ colour: f.colour, type: f.type ?? 'PLA' })),

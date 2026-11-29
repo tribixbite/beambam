@@ -38,6 +38,13 @@ export interface EditedPart {
     /** 1-based filament number (colour), from `PreviewPart.filament`. */
     filament: number;
     name?: string;
+    /**
+     * Assembly key: parts sharing a `group` are volumes of ONE printed object (e.g. a two-colour
+     * nameplate's base and raised text), written as one `<object>` with a `<part>` per volume so the
+     * slicer never treats overlapping co-parts as separate objects (bs-bionic -101, "gcode path
+     * conflicts"). From `PreviewPart.buildObjectId`. Undefined: the part is its own object.
+     */
+    group?: string;
 }
 
 /** What the file says about the print besides its geometry. */
@@ -208,8 +215,52 @@ function writeObject(out: Pieces, id: number, part: EditedPart): void {
     out.add('    </triangles>\n   </mesh>\n  </object>\n');
 }
 
-/** 3D/3dmodel.model: one object per part (ids from 1), each built once at the identity transform. */
+/** One built unit: either a single part's own mesh object, or a container of several part volumes. */
+interface BuiltObject {
+    /** The object id a `<build><item>` references (a volume id, or a container id for a multi-part group). */
+    objId: number;
+    /** The part indices (into `parts`) this unit prints — one for a lone part, several for an assembly. */
+    members: number[];
+    /** Volume object ids this container composes (only set when `members.length > 1`). */
+    components?: number[];
+}
+
+/**
+ * Assign object ids and group parts by their assembly key. Every part's mesh gets a volume object id
+ * (1…N, in part order, so `writeObject`'s simple one-object-per-mesh layout is unchanged). Parts that
+ * share a `group` become one container object (ids after N) composed of their volumes via `<components>`;
+ * a part with no shared group is built directly as its own volume. Shared between the model file and
+ * model_settings so their ids line up.
+ */
+function planObjects(parts: EditedPart[]): { volumeIds: number[]; built: BuiltObject[] } {
+    const volumeIds = parts.map((_, i) => i + 1);
+    const order: string[] = [];
+    const groups = new Map<string, number[]>();
+    parts.forEach((p, i) => {
+        const key = p.group ?? `\u0000solo-${i}`; // undefined group: each part is its own object
+        const members = groups.get(key);
+        if (members) members.push(i);
+        else {
+            groups.set(key, [i]);
+            order.push(key);
+        }
+    });
+    let nextId = parts.length + 1;
+    const built = order.map((key): BuiltObject => {
+        const members = groups.get(key)!;
+        if (members.length === 1) return { objId: volumeIds[members[0]], members };
+        return { objId: nextId++, members, components: members.map((i) => volumeIds[i]) };
+    });
+    return { volumeIds, built };
+}
+
+/**
+ * 3D/3dmodel.model: a mesh `<object>` (ids from 1) per part; parts sharing a `group` are then wrapped in
+ * one container `<object>` of `<components>` so the assembly prints as a single object. Each built object
+ * (a lone part's mesh, or a container) gets one `<build><item>` at the identity transform.
+ */
 function modelXml(parts: EditedPart[]): Uint8Array {
+    const { volumeIds, built } = planObjects(parts);
     const out = new Pieces();
     // The Application / 3mfVersion metadata is what makes Bambu Studio read the file as its own
     // project (and so read Metadata/*.config) instead of as bare geometry.
@@ -219,9 +270,17 @@ function modelXml(parts: EditedPart[]): Uint8Array {
             ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n' +
             ' <resources>\n'
     );
-    parts.forEach((part, i) => writeObject(out, i + 1, part));
+    parts.forEach((part, i) => writeObject(out, volumeIds[i], part));
+    // Container objects reference their part volumes by object id in the same file (no p:path), which
+    // load.ts resolves to this model and the slicer prints as one object.
+    for (const b of built) {
+        if (!b.components) continue;
+        out.add(`  <object id="${b.objId}" type="model">\n   <components>\n`);
+        out.add(b.components.map((v) => `    <component objectid="${v}" transform="${IDENTITY_ATTR}"/>\n`).join(''));
+        out.add('   </components>\n  </object>\n');
+    }
     out.add(' </resources>\n <build>\n');
-    out.add(parts.map((_, i) => `  <item objectid="${i + 1}" transform="${IDENTITY_ATTR}" printable="1"/>\n`).join(''));
+    out.add(built.map((b) => `  <item objectid="${b.objId}" transform="${IDENTITY_ATTR}" printable="1"/>\n`).join(''));
     out.add(' </build>\n</model>\n');
     return out.join();
 }
@@ -232,34 +291,45 @@ function partName(part: EditedPart, id: number): string {
 }
 
 /**
- * Metadata/model_settings.config: each object's filament, and one plate holding every object.
- * The `<part>` carries the object's own id: the mesh is inline, so the object is its own (only) volume.
+ * Metadata/model_settings.config: one `<object>` per built unit, with a `<part>` (the inline volume
+ * object's id) per member carrying that volume's filament; and one plate holding every object. Grouped
+ * parts share an object so bs-bionic prints them as one object (no overlapping-object gcode conflict).
  */
 function modelSettingsXml(parts: EditedPart[]): string {
-    const objects = parts
-        .map((part, i) => {
-            const id = i + 1;
-            const name = xmlAttr(partName(part, id));
+    const { volumeIds, built } = planObjects(parts);
+    const objects = built
+        .map((b) => {
+            const head = parts[b.members[0]];
+            const objName = xmlAttr(partName(head, b.objId));
+            const partsXml = b.members
+                .map((i) => {
+                    const part = parts[i];
+                    const name = xmlAttr(partName(part, volumeIds[i]));
+                    return (
+                        `    <part id="${volumeIds[i]}" subtype="normal_part">\n` +
+                        `      <metadata key="name" value="${name}"/>\n` +
+                        `      <metadata key="matrix" value="${IDENTITY_4X4}"/>\n` +
+                        `      <metadata key="extruder" value="${part.filament}"/>\n` +
+                        '    </part>\n'
+                    );
+                })
+                .join('');
             return (
-                `  <object id="${id}">\n` +
-                `    <metadata key="name" value="${name}"/>\n` +
-                `    <metadata key="extruder" value="${part.filament}"/>\n` +
-                `    <part id="${id}" subtype="normal_part">\n` +
-                `      <metadata key="name" value="${name}"/>\n` +
-                `      <metadata key="matrix" value="${IDENTITY_4X4}"/>\n` +
-                `      <metadata key="extruder" value="${part.filament}"/>\n` +
-                '    </part>\n' +
+                `  <object id="${b.objId}">\n` +
+                `    <metadata key="name" value="${objName}"/>\n` +
+                `    <metadata key="extruder" value="${head.filament}"/>\n` +
+                partsXml +
                 '  </object>\n'
             );
         })
         .join('');
-    const instances = parts
+    const instances = built
         .map(
-            (_, i) =>
+            (b) =>
                 '    <model_instance>\n' +
-                `      <metadata key="object_id" value="${i + 1}"/>\n` +
+                `      <metadata key="object_id" value="${b.objId}"/>\n` +
                 '      <metadata key="instance_id" value="0"/>\n' +
-                `      <metadata key="identify_id" value="${i + 1}"/>\n` +
+                `      <metadata key="identify_id" value="${b.objId}"/>\n` +
                 '    </model_instance>\n'
         )
         .join('');
