@@ -142,6 +142,13 @@ Running GUI apps (BambuStudio / wxWidgets 3.3) on termux-x11. These lessons were
   sheets on the recess walls. Both tools now overlap by `CUT_MARGIN` (0.01 mm). Axis-aligned fixtures at the
   origin hide it: test with `nameplate(17, [102.3, 118.7])`, and check `genus`/`decompose().length`/zmax, not
   only volume. Also: `LoadedModel.plates` is a plate COUNT, not an array (`partsOnPlate(model, n)`, 1-based).
+- **A region tap can select a ring of walls, not a face** (real Edge, 2026-11-30): on the Yoto nametag the
+  border's inner side has rounded corners under the 30° crease, so one tap selects all 136 wall triangles (the
+  same count as the border top). Their normals cancel; `Plane.coherence` catches it (`notFlatReason`). An e2e
+  must check the operation's result, never a selection count. Real-browser recipe for /print on a LAN phone:
+  patched Edge (termux-tools `edge-fix`), `adb reverse tcp:8765 tcp:8765` to a loopback daemon (no token),
+  CDP via `adb forward … localabstract:chrome_devtools_remote`, `Input.dispatchTouchEvent` taps (WebGL works
+  there), file via `DataTransfer` on the file input, and allow Edge's Local Network Access prompt once.
 - **Daemon auth token**: `--auth-token` / `$X2D_AUTH_TOKEN`. On a **loopback** bind (127.0.0.1) none is
   needed (open); a **non-loopback** bind refuses to serve without one. There is no pre-existing token to
   fetch — you choose it: `beambam daemon --http 0.0.0.0:8765 --auth-token "$(openssl rand -hex 16)"
