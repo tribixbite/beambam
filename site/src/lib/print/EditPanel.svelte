@@ -12,7 +12,7 @@
 
 <script lang="ts">
     import { regionAround, type PaintMode, type RegionCache } from './paintregion';
-    import { planeOf, flattenGap, type FlattenDirection } from './meshops';
+    import { planeOf, flattenGap, notFlatReason, type FlattenDirection } from './meshops';
     import {
         editCut,
         editPushPull,
@@ -122,6 +122,14 @@
         if (!canEdit || !part) return;
         const p = part;
         const mesh = { positions: p.positions, indices: indicesOf(p) };
+        // A selection with no single facing direction has a zero plane normal: say so, rather than
+        // "no flat surface below", which blames the target instead of the selection.
+        const problem = notFlatReason(planeOf(mesh, tris));
+        if (problem) {
+            error = problem;
+            note = '';
+            return;
+        }
         const gap = flattenGap(mesh, tris, { direction, cache: cacheFor(p) });
         if (gap === null) {
             error = `no flat surface ${direction === 'up' ? 'above' : 'below'} the selection to flatten to — enter a distance instead`;

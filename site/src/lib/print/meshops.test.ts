@@ -7,6 +7,7 @@ import {
     cylinderTool,
     flattenGap,
     fromManifold,
+    notFlatReason,
     planeOf,
     pushPull,
     removeTriangles,
@@ -92,12 +93,8 @@ describe('pushPull', () => {
         // a corner of the slab: three faces with different normals
         const { mesh } = nameplate();
         const mixed = new Set<number>([0, 10, 20]); // arbitrary non-coplanar triangles
-        // planeOf won't throw, but if these aren't coplanar flatness is large → pushPull refuses
-        try {
-            pushPull(mod, mesh, mixed, 1);
-        } catch (e) {
-            expect(String(e)).toMatch(/not flat|boundary/);
-        }
+        // planeOf won't throw, but these face different ways (or bow) → pushPull must refuse, not extrude
+        expect(() => pushPull(mod, mesh, mixed, 1)).toThrow(/not (one )?flat|boundary/);
     });
 });
 
@@ -115,6 +112,47 @@ function upFacingAt(mesh: SimpleMesh, z: number): Set<number> {
     }
     return out;
 }
+
+/** Vertical (side-wall) triangles of the nameplate that reach above the background, all round the part. */
+function wallsAbove(mesh: SimpleMesh, z: number): Set<number> {
+    const p = mesh.positions;
+    const idx = mesh.indices;
+    const out = new Set<number>();
+    for (let t = 0; t < idx.length / 3; t++) {
+        const a = idx[t * 3] * 3;
+        const b = idx[t * 3 + 1] * 3;
+        const c = idx[t * 3 + 2] * 3;
+        const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+        const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        if (Math.abs(nz) < 1e-6 * Math.hypot(nx, ny, nz) && Math.max(p[a + 2], p[b + 2], p[c + 2]) > z + 0.01) out.add(t);
+    }
+    return out;
+}
+
+describe('notFlatReason', () => {
+    // On the real Yoto nametag a region tap on the border's inner side spread round its rounded corners: 136
+    // triangles whose normals cancel, so planeOf's normal was [0,0,0] and its "flatness" read 0. Flatten then
+    // reported "no flat surface below" and push/pull would have extruded along a zero normal.
+    test('a selection that wraps round the walls is refused, with a reason that names the selection', () => {
+        const { mesh } = nameplate(17, [102.3, 118.7]);
+        const walls = wallsAbove(mesh, 1.0);
+        expect(walls.size).toBeGreaterThan(8);
+        const plane = planeOf(mesh, walls);
+        expect(plane.coherence).toBeLessThan(0.1);
+        expect(notFlatReason(plane)).toContain('not one flat face');
+        expect(() => pushPull(mod, mesh, walls, -0.5)).toThrow('not one flat face');
+    });
+
+    test('a flat face passes, at any placement', () => {
+        for (const [rot, at] of [[0, [0, 0]], [17, [102.3, 118.7]]] as [number, [number, number]][]) {
+            const { mesh, ringTop } = nameplate(rot, at);
+            const plane = planeOf(mesh, ringTop);
+            expect(plane.coherence).toBeCloseTo(1, 6);
+            expect(notFlatReason(plane)).toBeNull();
+        }
+    });
+});
 
 describe('flattenGap', () => {
     test('down: a raised border snaps fully flush to the background, past the wall', () => {

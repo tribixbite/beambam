@@ -5,6 +5,13 @@ All notable changes to this project.
 ## [Unreleased]
 
 ### Fixed
+- **Edit shape refuses a selection that is not one flat face, and says so.** Found in a real-browser test
+  (patched Edge 160 on a Saga): a region tap on the nametag border's inner side spreads round its rounded
+  corners, giving 136 wall triangles whose normals cancel. `planeOf` then returned a zero normal with a
+  "flatness" of 0, so Flatten reported "no flat surface below" (blaming the target) and push/pull's flatness
+  guard passed and would have extruded along that zero normal. `Plane.coherence` (|Σ area-weighted normals| /
+  Σ |normals|) now measures it, and `notFlatReason` refuses below 0.9 with "the selection is not one flat
+  face". The bow message now says to *lower* the sensitivity angle (a higher angle spreads further).
 - **Flatten snaps fully flush, with an explicit direction (Flatten down / Flatten up).** "Flatten to
   neighbour" averaged the immediate ring of neighbour vertices, which for a raised border is the vertical
   *wall* joining it to the background, so the Yoto nameplate border dropped ~0.27 mm of its 0.8 mm.

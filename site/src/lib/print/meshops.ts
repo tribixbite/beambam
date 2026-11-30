@@ -93,8 +93,12 @@ export interface Plane {
     /** In-plane orthonormal axes, so (u, v, normal) is a right-handed frame. */
     u: [number, number, number];
     v: [number, number, number];
-    /** Max distance of any region vertex from the plane — small ⇒ the region is flat. */
+    /** Max distance of any region vertex from the plane — small ⇒ the region is flat. Only meaningful when
+     * `coherence` is high: with no common direction the normal is zero and every distance reads 0. */
     flatness: number;
+    /** |Σ area-weighted normals| / Σ |area-weighted normals|: 1 when every selected triangle faces the same way,
+     * near 0 when the selection wraps round a wall or corner (its normals cancel). */
+    coherence: number;
 }
 
 function sub(a: number[], b: number[]): [number, number, number] {
@@ -111,6 +115,26 @@ function norm(a: [number, number, number]): [number, number, number] {
     return [a[0] / l, a[1] / l, a[2] / l];
 }
 
+/** Below this `Plane.coherence` the selection has no single facing direction (two equal faces 0.9 → ~52° apart). */
+export const MIN_COHERENCE = 0.9;
+
+/**
+ * Why a selection cannot be pushed, pulled, flattened or bored along one normal, or null when it can: its
+ * triangles must face one way (`coherence`) and lie within `maxBow` mm of their plane. A region tap that
+ * spreads round a wall (a raised border's inner side, with rounded corners under the crease angle) fails
+ * the first test, and its plane normal is zero, so it must be caught before any operation uses that normal.
+ */
+export function notFlatReason(plane: Plane, maxBow = 0.2): string | null {
+    // The Sensitivity slider is the crease angle: a lower angle stops the spread at gentler bends.
+    if (plane.coherence < MIN_COHERENCE) {
+        return 'the selection is not one flat face (it wraps round a wall or corner) — tap the flat top itself, use "face" mode, or lower the sensitivity angle';
+    }
+    if (plane.flatness > maxBow + 1e-4) {
+        return `the selected region is not flat (bows ${plane.flatness.toFixed(2)} mm) — pick a flatter face or lower the sensitivity angle`;
+    }
+    return null;
+}
+
 /** Best-fit plane of the triangles `tris` of `mesh`: area-weighted average normal through the region
  * centroid, plus in-plane axes and the region's flatness (max off-plane distance). */
 export function planeOf(mesh: SimpleMesh, tris: Iterable<number>, welded?: { verts: Float32Array; tris: Uint32Array }): Plane {
@@ -123,6 +147,7 @@ export function planeOf(mesh: SimpleMesh, tris: Iterable<number>, welded?: { ver
     let cy = 0;
     let cz = 0;
     let count = 0;
+    let areaSum = 0; // Σ |n|, for the coherence ratio
     for (const t of tris) {
         const a = idx[t * 3] * 3;
         const b = idx[t * 3 + 1] * 3;
@@ -132,6 +157,7 @@ export function planeOf(mesh: SimpleMesh, tris: Iterable<number>, welded?: { ver
         nx += n[0];
         ny += n[1];
         nz += n[2];
+        areaSum += Math.hypot(n[0], n[1], n[2]);
         cx += (p[a] + p[b] + p[c]) / 3;
         cy += (p[a + 1] + p[b + 1] + p[c + 1]) / 3;
         cz += (p[a + 2] + p[b + 2] + p[c + 2]) / 3;
@@ -157,7 +183,8 @@ export function planeOf(mesh: SimpleMesh, tris: Iterable<number>, welded?: { ver
         }
     }
     void welded;
-    return { normal, origin, u, v, flatness: flat };
+    const coherence = areaSum > 0 ? Math.hypot(nx, ny, nz) / areaSum : 0;
+    return { normal, origin, u, v, flatness: flat, coherence };
 }
 
 /** The boundary loops of a triangle set: each loop is an ordered ring of welded-vertex indices. An edge is on
@@ -227,9 +254,8 @@ const CUT_MARGIN = 0.01;
 export function pushPull(mod: ManifoldModule, mesh: SimpleMesh, selected: Set<number>, dist: number, maxBow = 0.2): SimpleMesh {
     if (Math.abs(dist) < EPS) return mesh;
     const plane = planeOf(mesh, selected);
-    if (plane.flatness > maxBow + 1e-4) {
-        throw new Error(`the selected region is not flat (bows ${plane.flatness.toFixed(2)} mm) — pick a flatter face or raise the sensitivity`);
-    }
+    const problem = notFlatReason(plane, maxBow);
+    if (problem) throw new Error(problem);
     const welded = weldVertices(mesh);
     // map ORIGINAL triangle indices to welded triangle indices (same triangle order; weld only remaps verts)
     const sel = selected; // triangle order is preserved by weldVertices
