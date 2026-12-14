@@ -315,12 +315,16 @@ G1 X5 Y5 E3.0
 """
 
 
-def _tower_3mf(path: Path, filament_maps: str | None) -> Path:
+def _tower_3mf(path: Path, filament_maps: str | None, second_group: str = "1") -> Path:
+    """The synthetic two-filament tower file; `second_group`: filament 2's slice_info group_id (the nozzle
+    Bambu really sliced it on, 0 = left)."""
     meta = (f'<metadata key="filament_maps" value="{filament_maps}"/>'
             if filament_maps is not None else "")
     slice_info = _SYNTH_SLICE_INFO.replace(
         b'<metadata key="weight" value="3.0"/>',
-        b'<metadata key="weight" value="3.0"/>' + meta.encode())
+        b'<metadata key="weight" value="3.0"/>' + meta.encode()).replace(
+        b'color="#000000" used_m="1" used_g="1" group_id="1"',
+        f'color="#000000" used_m="1" used_g="1" group_id="{second_group}"'.encode())
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("Metadata/slice_info.config", slice_info)
         z.writestr("Metadata/plate_1.gcode", _TOWER_GCODE)
@@ -341,8 +345,17 @@ def test_prime_tower_is_measured_net_per_filament(tmp_path: Path):
 
 def test_same_nozzle_change_counts_as_purging_even_with_l0(tmp_path: Path):
     """Both filaments on nozzle 1: the L0 change still purges (into the tower)."""
-    t = analyze_3mf(_tower_3mf(tmp_path / "s.gcode.3mf", "1 1")).totals
+    t = analyze_3mf(_tower_3mf(tmp_path / "s.gcode.3mf", "1 1", second_group="0")).totals
     assert t["nozzle_swaps"] == 1 and t["filament_changes"] == 1
+
+
+def test_bambus_own_split_counts_over_the_requested_map(tmp_path: Path):
+    """Auto For Flush: `filament_maps` stays the request ("1 1") while slice_info's group_id holds the split
+    Bambu sliced (filament 2 on the right). The change is then the other nozzle taking over: no purge, and no
+    hint to split nozzles that already are."""
+    r = analyze_3mf(_tower_3mf(tmp_path / "a.gcode.3mf", "1 1", second_group="1"))
+    assert r.totals["nozzle_swaps"] == 0
+    assert not any("are mapped to nozzle" in h for h in r.hints)
 
 
 def test_dry_run_reports_tower_and_gates_on_max_waste(tmp_path: Path, capsys):

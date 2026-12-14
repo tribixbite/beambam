@@ -379,6 +379,21 @@ def _filament_nozzles(filament_maps: str) -> list[int]:
     return [int(x) for x in re.split(r"[\s,]+", filament_maps.strip()) if x.isdigit()]
 
 
+def _sliced_nozzles(filaments: list["Filament"], filament_maps: str) -> list[int]:
+    """The nozzle (1-based) each filament was really sliced on, in filament order: slice_info's per-filament
+    `group_id` (0 = left) where Bambu wrote one, else `filament_maps`. Under "Auto For Flush" `filament_maps`
+    is only the request and stays all 1 while Bambu's own split lands in `group_id` (a Mew with filament 2 on
+    the right read as all-left: 26 purging changes and a hint to split nozzles that were already split)."""
+    out = _filament_nozzles(filament_maps)
+    for f in filaments:
+        if f.nozzle is None or f.id < 1:
+            continue
+        while len(out) < f.id:
+            out.append(1)
+        out[f.id - 1] = f.nozzle + 1
+    return out
+
+
 def _change_purges(c: _GcodeChange, nozzles: list[int]) -> bool:
     """Whether a filament change purges. A commanded purge (L > 0) always
     does. Otherwise it purges when the outgoing filament is on the SAME
@@ -556,7 +571,9 @@ def _generate_hints(report: Report) -> list[str]:
             f"Check that filament_map_mode is 'Auto For Flush' (slicer picks the "
             f"minimum-flush assignment) rather than a manual override."
         )
-    nozzles = _filament_nozzles(report.plate.get("filament_maps", "") or "")
+    used = {f.id for f in report.filaments if f.used_g > 0 or f.used_m > 0}
+    nozzles = [n for k, n in enumerate(_sliced_nozzles(report.filaments, report.plate.get("filament_maps", "") or ""), 1)
+               if not used or k in used]
     if (report.printer.get("nozzle_count", 0) >= 2 and len(set(nozzles)) == 1
             and len(nozzles) >= 2 and t.get("nozzle_swaps", 0) > 0):
         hints.append(
@@ -642,7 +659,7 @@ def analyze_3mf(path: Path) -> Report:
 
     densities: list[float] = ev.get("densities") or []
     changes: list[_GcodeChange] = ev.get("changes") or []
-    nozzles = _filament_nozzles(si["plate_meta"].get("filament_maps", ""))
+    nozzles = _sliced_nozzles(si["filaments"], si["plate_meta"].get("filament_maps", ""))
     tower_mm_by_fil: dict[int, float] = ev.get("prime_tower_mm") or {}
     tower_length = sum(tower_mm_by_fil.values())
     tower_g = sum(mm * FILAMENT_AREA_MM2 * _density(densities, fil) / 1000.0
