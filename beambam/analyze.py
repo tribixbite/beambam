@@ -386,11 +386,12 @@ def _sliced_nozzles(filaments: list["Filament"], filament_maps: str) -> list[int
     the right read as all-left: 26 purging changes and a hint to split nozzles that were already split)."""
     out = _filament_nozzles(filament_maps)
     for f in filaments:
-        if f.nozzle is None or f.id < 1:
+        group = (f.group_id or "").strip()
+        if not group.isdigit() or f.id < 1:      # none, or dynamic ("0,1"): keep the map's
             continue
         while len(out) < f.id:
             out.append(1)
-        out[f.id - 1] = f.nozzle + 1
+        out[f.id - 1] = int(group) + 1
     return out
 
 
@@ -618,9 +619,13 @@ def analyze_3mf(path: Path) -> Report:
 
     # Try to extract nozzle assignment from filament_sequence's optimal_assignment
     # (one entry per filament: which nozzle the slicer prefers).
-    for i, fil in enumerate(si["filaments"]):
-        if i < len(fs.get("optimal_assignment", [])):
-            fil.nozzle = fs["optimal_assignment"][i]
+    # `optimal_assignment` is per project filament (index = filament id - 1), and only a stand-in for a filament
+    # slice_info gave no group_id: the group_id is where Bambu sliced it. Indexed by position in slice_info's
+    # used-filament list, filament 4 of a file using 1, 2, 4 had read the assignment of filament 3.
+    assign = fs.get("optimal_assignment", [])
+    for fil in si["filaments"]:
+        if fil.nozzle is None and not fil.dynamic and 1 <= fil.id <= len(assign):
+            fil.nozzle = assign[fil.id - 1]
         # dynamic flag already set in _parse_slice_info from group_id
 
     plate_info = {

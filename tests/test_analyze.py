@@ -8,6 +8,7 @@ from the mira fixture + a mutated slice_info.config.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import zipfile
 from io import BytesIO
@@ -365,3 +366,23 @@ def test_dry_run_reports_tower_and_gates_on_max_waste(tmp_path: Path, capsys):
     assert "prime tower" in capsys.readouterr().err
     assert _dry_run_report(f, 10.0, max_waste_g=0.01) == 2  # but not a waste cap
     assert "--max-waste-g" in capsys.readouterr().err
+
+
+def test_sparse_filament_ids_keep_their_own_group_over_optimal_assignment(tmp_path: Path):
+    """A file using filaments 1 and 3 (not 2) with filament_sequence.json: filament 3 is on the nozzle its
+    group_id names. Reading optimal_assignment by position in slice_info's list gave it filament 2's entry."""
+    path = _tower_3mf(tmp_path / "p.gcode.3mf", "1 1 1")
+    with zipfile.ZipFile(path) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    si = files["Metadata/slice_info.config"].decode()
+    si = re.sub(r'<filament id="2"[^>]*/>\s*', "", si)
+    si = si.replace('<filament id="3" tray_info_idx="GFG99" type="PETG" color="#FF0000" used_m="1" used_g="1" group_id="0"',
+                    '<filament id="3" tray_info_idx="GFG99" type="PETG" color="#FF0000" used_m="1" used_g="1" group_id="1"')
+    files["Metadata/slice_info.config"] = si.encode()
+    files["Metadata/filament_sequence.json"] = json.dumps(
+        {"optimal_assignment": [0, 0, 1], "sequence": [], "nozzle_sequence": []}).encode()
+    with zipfile.ZipFile(path, "w") as z:
+        for n, b in files.items():
+            z.writestr(n, b)
+    r = analyze_3mf(path)
+    assert {f.id: f.nozzle for f in r.filaments} == {1: 0, 3: 1}
