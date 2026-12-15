@@ -88,6 +88,10 @@ dev = [
     # ships wheels with bundled libav/libsrtp/libopus/libvpx on Linux
     # + macOS so install in CI is single-pip-install fast.
     "aiortc>=1.10",
+    # Python 3.10 resolves aiortc 1.15.0 (newer ones need 3.11); with pyOpenSSL 26.5.1 (and the
+    # cryptography 51 it requires) its DTLS handshake never completes and no frame arrives. 26.4.0
+    # works (checked 2026-12-14 with runtime/webrtc/test_webrtc.py).
+    "pyopenssl<26.5; python_version < '3.11'",
     "aiohttp>=3.9",
     # In-process MQTT broker for the HA discovery test suite
     # (runtime/ha/test_*.py — they spin up an amqtt broker on a free
