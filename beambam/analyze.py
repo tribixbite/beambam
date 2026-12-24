@@ -379,6 +379,22 @@ def _filament_nozzles(filament_maps: str) -> list[int]:
     return [int(x) for x in re.split(r"[\s,]+", filament_maps.strip()) if x.isdigit()]
 
 
+def _sliced_nozzles(filaments: list["Filament"], filament_maps: str) -> list[int]:
+    """The nozzle (1-based) each filament was really sliced on, in filament order: slice_info's per-filament
+    `group_id` (0 = left) where Bambu wrote one, else `filament_maps`. Under "Auto For Flush" `filament_maps`
+    is only the request and stays all 1 while Bambu's own split lands in `group_id` (a Mew with filament 2 on
+    the right read as all-left: 26 purging changes and a hint to split nozzles that were already split)."""
+    out = _filament_nozzles(filament_maps)
+    for f in filaments:
+        group = (f.group_id or "").strip()
+        if not group.isdigit() or f.id < 1:      # none, or dynamic ("0,1"): keep the map's
+            continue
+        while len(out) < f.id:
+            out.append(1)
+        out[f.id - 1] = int(group) + 1
+    return out
+
+
 def _change_purges(c: _GcodeChange, nozzles: list[int]) -> bool:
     """Whether a filament change purges. A commanded purge (L > 0) always
     does. Otherwise it purges when the outgoing filament is on the SAME
@@ -556,7 +572,9 @@ def _generate_hints(report: Report) -> list[str]:
             f"Check that filament_map_mode is 'Auto For Flush' (slicer picks the "
             f"minimum-flush assignment) rather than a manual override."
         )
-    nozzles = _filament_nozzles(report.plate.get("filament_maps", "") or "")
+    used = {f.id for f in report.filaments if f.used_g > 0 or f.used_m > 0}
+    nozzles = [n for k, n in enumerate(_sliced_nozzles(report.filaments, report.plate.get("filament_maps", "") or ""), 1)
+               if not used or k in used]
     if (report.printer.get("nozzle_count", 0) >= 2 and len(set(nozzles)) == 1
             and len(nozzles) >= 2 and t.get("nozzle_swaps", 0) > 0):
         hints.append(
@@ -601,9 +619,13 @@ def analyze_3mf(path: Path) -> Report:
 
     # Try to extract nozzle assignment from filament_sequence's optimal_assignment
     # (one entry per filament: which nozzle the slicer prefers).
-    for i, fil in enumerate(si["filaments"]):
-        if i < len(fs.get("optimal_assignment", [])):
-            fil.nozzle = fs["optimal_assignment"][i]
+    # `optimal_assignment` is per project filament (index = filament id - 1), and only a stand-in for a filament
+    # slice_info gave no group_id: the group_id is where Bambu sliced it. Indexed by position in slice_info's
+    # used-filament list, filament 4 of a file using 1, 2, 4 had read the assignment of filament 3.
+    assign = fs.get("optimal_assignment", [])
+    for fil in si["filaments"]:
+        if fil.nozzle is None and not fil.dynamic and 1 <= fil.id <= len(assign):
+            fil.nozzle = assign[fil.id - 1]
         # dynamic flag already set in _parse_slice_info from group_id
 
     plate_info = {
@@ -642,7 +664,7 @@ def analyze_3mf(path: Path) -> Report:
 
     densities: list[float] = ev.get("densities") or []
     changes: list[_GcodeChange] = ev.get("changes") or []
-    nozzles = _filament_nozzles(si["plate_meta"].get("filament_maps", ""))
+    nozzles = _sliced_nozzles(si["filaments"], si["plate_meta"].get("filament_maps", ""))
     tower_mm_by_fil: dict[int, float] = ev.get("prime_tower_mm") or {}
     tower_length = sum(tower_mm_by_fil.values())
     tower_g = sum(mm * FILAMENT_AREA_MM2 * _density(densities, fil) / 1000.0
