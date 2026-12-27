@@ -57,6 +57,7 @@
     import Preview from '$lib/print/Preview.svelte';
     import SpoolPicker from '$lib/print/SpoolPicker.svelte';
     import Swatch from '$lib/print/Swatch.svelte';
+    import ThingiversePanel from '$lib/print/ThingiversePanel.svelte';
 
     const STORE_KEY = 'beambam.print.daemon';
     const POLL_MS = 4000;
@@ -1107,6 +1108,7 @@
             </div>
         {/if}
         {#if fileError}<div class="pp-msg err" role="alert">{fileError}</div>{/if}
+        <ThingiversePanel {daemon} {health} disabled={starting} onopen={(f) => takeFile(f)} />
     </section>
 
     <!-- 03 PREVIEW + FILAMENTS ------------------------------------------------->

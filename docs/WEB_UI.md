@@ -1,5 +1,9 @@
 # Thin web UI
 
+(The beambam.boo print page — connect, file, preview, settings, slice, spools, print — is the SvelteKit app in
+`site/src/routes/print/` and `site/src/lib/print/`; see "The beambam.boo print page" at the end. This document is
+otherwise about the daemon's own static UI in `web/`.)
+
 The bridge daemon serves a mobile-friendly remote-control surface at
 `http://<host>:8765/`. No build step, no framework — three static
 files in `web/` totalling ~22 KB.
@@ -131,3 +135,24 @@ PYTHONPATH=. python3.12 runtime/webui/test_webui.py     # 33/33 PASS
 PYTHONPATH=. python3.12 runtime/webui/test_auth.py      # 28/28 PASS
 PYTHONPATH=. python3.12 runtime/webui/test_mobile.py    # 14/14 PASS
 ```
+
+## The beambam.boo print page: importing from Thingiverse
+
+Step 02 ("Your file") has the drop zone and, under it, **Or import from Thingiverse**
+(`site/src/lib/print/ThingiversePanel.svelte`, helpers in `thingiverse.ts`, client calls `Daemon.thingiverse` /
+`thingiverseFile` in `daemon.ts`):
+
+- The user pastes a link (`…/thing:N`, `…/thing:N/files`, `thing:N`); the page checks it (`parseThingRef`) and asks
+  the daemon (`POST /import/thingiverse`, see [HTTP_API.md](HTTP_API.md)). The panel is shown only when `/healthz`
+  lists `thingiverse-import`; when `/healthz` says `thingiverse_token: false`, or a request answers 412
+  `need_token`, it shows the steps to make a Thingiverse app token and the start command with
+  `--thingiverse-token`.
+- The listing shows the thing (name linked to Thingiverse, creator, licence; "non-commercial" highlighted) and its
+  files as touch-sized rows (checkbox, thumbnail with `referrerpolicy="no-referrer"`, name, size). Zips and other
+  files are listed but disabled. One printable file is pre-selected.
+- **Open this file**: the daemon downloads it (`POST /import/thingiverse/file`) and the page hands it to the same
+  `takeFile` a dropped file goes through. **Open N files as one plate** (several `.stl` / `.obj`): each is
+  downloaded, then `combineMeshes` writes one 3MF (`writeEdited3mf`, as mesh edit mode does) with one object per
+  file, packed side by side clear of the X2D's right-nozzle exclusion (x < 20.5 mm), all on filament 1 (written as
+  PLA; "slice with the spools' filaments" takes the spool's material). A `.3mf` opens alone. Parts that do not fit
+  one plate are refused with a message to open them one at a time.

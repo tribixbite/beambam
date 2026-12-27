@@ -4,6 +4,14 @@ All notable changes to this project.
 
 ## [Unreleased]
 
+### Added
+- **Import from Thingiverse.** beambam.boo's print page (step 02) takes a Thingiverse link, lists the thing's
+  files (name, size, thumbnail, creator, licence) and opens the chosen ones in the print flow; several STL / OBJ
+  files open as one plate of separate objects. The daemon fetches through Thingiverse's API with the user's own
+  app token (`beambam daemon --thingiverse-token`, or `BEAMBAM_THINGIVERSE_TOKEN`): `POST /import/thingiverse`
+  and `POST /import/thingiverse/file`, capability `thingiverse-import`. Only Thingiverse's hosts are contacted
+  (each redirect checked) and downloads stop at 200 MB.
+
 ### Fixed
 - **Edit shape refuses a selection that is not one flat face, and says so.** Found in a real-browser test
   (patched Edge 160 on a Saga): a region tap on the nametag border's inner side spreads round its rounded
