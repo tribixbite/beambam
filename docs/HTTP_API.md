@@ -180,8 +180,8 @@ P0301 = SuperTack, `filament_mapping.PLATE_MARKERS`) and the file was sliced for
 (confirmed like a spool warning) and `bed` gives `{file, printer, printer_marker}`. Warnings the slicer writes into
 the print file (e.g. a plate too hot for a filament) are added to the slice job's `warnings`.
 
-`GET /healthz` lists `capabilities`; web clients check `slice-options`, `slice-mesh`, `camera`, `plate-check` and
-`project-sync` before using these. Those name what this version of beambam understands; `slice` is listed only
+`GET /healthz` lists `capabilities`; web clients check `slice-options`, `slice-mesh`, `camera`, `plate-check`,
+`project-sync` and `thingiverse-import` before using these. Those name what this version of beambam understands; `slice` is listed only
 while a slicer is there to use, and `slicer` says which: `{"ready", "kind"` (`phone` | `downloaded` | `installed`
 | null), `"version", "problem"}` (`problem`: why `/slice` would fail, e.g. no Bambu Studio found).
 
@@ -209,6 +209,45 @@ yet, `beambam connect --install` downloads the official installer (the current v
 a pinned fallback) and installs it; `beambam connect <file>` offers the same when it finds it missing. The daemon
 deliberately does **not** install from `POST /connect` — a browser page must never be able to trigger a download
 and install on the host — so the install is CLI-only and asks before fetching (`--silent` skips the prompt).
+
+## Importing from Thingiverse
+
+A web page cannot read Thingiverse (no CORS for other sites; the file CDN refuses other origins), so the daemon
+fetches for it, through Thingiverse's official API with the user's own app token (made at
+<https://www.thingiverse.com/apps/create>). The token comes from `beambam daemon --thingiverse-token TOKEN`, else
+`$BEAMBAM_THINGIVERSE_TOKEN` (also read from `~/.x2d/.env`). It is sent only to `api.thingiverse.com`, never logged
+or returned. `GET /healthz` lists `thingiverse-import` in `capabilities` and says `"thingiverse_token": true|false`.
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' \
+     -d '{"url": "https://www.thingiverse.com/thing:5421631"}' http://127.0.0.1:8765/import/thingiverse
+# → {"ok": true, "printable": 3,
+#    "thing": {"id": 5421631, "name": "…", "url": "https://www.thingiverse.com/thing:5421631",
+#              "creator": "…", "creator_url": "https://www.thingiverse.com/…",
+#              "license": "Creative Commons - Attribution - Non-Commercial", "non_commercial": true,
+#              "thumbnail": "https://cdn.thingiverse.com/…"},
+#    "files": [{"id": 123, "name": "Disc.stl", "size": 806884, "kind": "printable", "thumbnail": "https://…"}, …]}
+
+curl -s -X POST -H 'Content-Type: application/json' -d '{"thing": 5421631, "file": 123}' \
+     -OJ http://127.0.0.1:8765/import/thingiverse/file
+# → the file's bytes, Content-Disposition: attachment; filename="Disc.stl"; filename*=UTF-8''Disc.stl
+```
+
+- `url` takes `https://www.thingiverse.com/thing:N`, `…/thing:N/files`, `thing:N` or `N`; a link to another site
+  answers 400.
+- `kind`: `printable` (`.stl`, `.3mf`, `.obj`: what the print page opens), `zip` (listed, not fetched) or `other`.
+  Printable files come first. The listing carries no download addresses: a file is fetched by its id, and the
+  daemon takes its address from Thingiverse's own file list (`direct_url`, else `download_url` with the token).
+- `thing` in the file request may also be a link or `thing:N`.
+- Every address the daemon opens, each redirect included, must be `https` on `api.thingiverse.com`,
+  `cdn.thingiverse.com`, `www.thingiverse.com` or `thingiverse.com`; anything else is refused (502). Downloads send
+  a browser User-Agent and `Referer: https://www.thingiverse.com/` (the CDN answers 403 otherwise) and stop at 200 MB.
+- Errors are `{"ok": false, "error": …}`: 412 with `"need_token": true` and `token_help` (the steps to make a token)
+  when there is no token or Thingiverse refuses it; 400 a bad link or body; 404 no such thing or file; 413 a file
+  over 200 MB; 415 a file that is not `.stl` / `.3mf` / `.obj`; 502 Thingiverse answered something unusable; 503
+  Thingiverse is rate-limiting; 504 Thingiverse did not answer.
+- Thingiverse licences are mostly Creative Commons (attribution required); `non_commercial` marks those that forbid
+  commercial use. Show both to the user.
 
 ## Controls
 

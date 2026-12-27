@@ -212,12 +212,15 @@ class SliceJobRegistry:
 # filaments (project_sync), so a colour painted onto the model gets one — a web
 # client must not paint new colours on a daemon without this (the extra spools
 # would be ignored and the painted paint_color would point at a missing filament).
+# "thingiverse-import": POST /import/thingiverse lists a Thingiverse thing's files and
+# POST /import/thingiverse/file fetches one (beambam.thingiverse; needs the user's app
+# token, `--thingiverse-token`: /healthz `thingiverse_token` says whether one is set).
 # The camera relay: at most this many live viewers (each holds a thread and an upstream connection), and a
 # viewer that stops reading (a frozen background tab) is dropped after this many seconds.
 CAMERA_MAX_VIEWERS = 4
 CAMERA_SEND_TIMEOUT_S = 15.0
 CAPABILITIES = ("plan-sliced-nozzles", "slice-reason", "slice-options", "slice-mesh", "camera", "plate-check",
-                "project-sync", "paint-filaments", "gcode-preview", "bambu-connect")
+                "project-sync", "paint-filaments", "gcode-preview", "bambu-connect", "thingiverse-import")
 DEFAULT_CAMERA_URL = "http://127.0.0.1:8766"
 
 
@@ -296,7 +299,8 @@ def _serve_http(bind: str,
                 get_hub: Callable[[str], "StateHub | None"] | None = None,
                 allowed_hosts: list[str] | None = None,
                 cors_origins: list[str] | None = None,
-                camera_url: str | None = None) -> None:
+                camera_url: str | None = None,
+                thingiverse_token: str | None = None) -> None:
     """Multi-printer HTTP server (item #36).
 
     `get_state` and `get_last_ts` now take a printer name (empty string
@@ -339,6 +343,11 @@ def _serve_http(bind: str,
       POST /slice             → raw project .3mf body (X-Filename) → 202 {"job", "poll"};
                                  slices it here (bs-bionic) into a .gcode.3mf
       GET  /slice/jobs/<id>   → queued / slicing / done {"file", "seconds", "grams"} / failed
+      POST /import/thingiverse      → {"url"} → the thing (name, creator, licence) + its files
+      POST /import/thingiverse/file → {"thing", "file"} → that file's bytes (Content-Disposition)
+
+    `thingiverse_token` is the user's Thingiverse app token (`--thingiverse-token`); without it
+    $BEAMBAM_THINGIVERSE_TOKEN is read at each request (beambam.thingiverse.resolve_token).
 
     `clients` (optional) maps printer name → live X2DClient so the
     POST /control/* routes can publish without re-dialing MQTT each time.
@@ -384,6 +393,12 @@ def _serve_http(bind: str,
     from beambam.slice_service import SliceJobs
     print_jobs = PrintJobs()
     inproc_slicer = SliceJobs()
+    from beambam.thingiverse import TOKEN_HELP as THINGIVERSE_TOKEN_HELP, ThingiverseError, resolve_token
+
+    def _thingiverse_token() -> str | None:
+        """The Thingiverse app token: the daemon's flag, else $BEAMBAM_THINGIVERSE_TOKEN (read per request, so
+        an .env edit plus /restart, or an exported variable, is picked up)."""
+        return resolve_token(thingiverse_token)
 
     class Handler(BaseHTTPRequestHandler):
         _x2d_printer: "str | None" = None
@@ -1099,6 +1114,8 @@ def _serve_http(bind: str,
                     "bambu_connect":     connect_problem,
                     # The camera proxy behind /camera.mjpeg is up (a TCP connect only).
                     "camera":            camera_listening(camera_url),
+                    # POST /import/thingiverse has an app token to use (never the token itself).
+                    "thingiverse_token": _thingiverse_token() is not None,
                 }
                 body = json.dumps(payload, indent=2).encode()
                 self.send_response(200 if healthy else 503)
@@ -1277,6 +1294,56 @@ def _serve_http(bind: str,
                 return
             self._send_json({"ok": True, "job": sjob.to_dict(),
                              "poll": f"/slice/jobs/{sjob.id}"}, status=202)
+
+        def _thingiverse_refusal(self, e: "ThingiverseError") -> None:
+            """Answer a Thingiverse failure: its status, the words, and whether a token is what is missing."""
+            payload: dict[str, Any] = {"ok": False, "error": e.message}
+            if e.need_token:
+                payload["need_token"] = True
+                payload["token_help"] = THINGIVERSE_TOKEN_HELP
+            self._send_json(payload, status=e.status)
+
+        def _handle_thingiverse(self, path: str) -> None:
+            """POST /import/thingiverse {"url"} — the thing's name, creator, licence and files (no download
+            URLs: the page asks for a file by id). POST /import/thingiverse/file {"thing", "file"} — that file's
+            bytes. Only Thingiverse's own hosts are contacted (beambam.thingiverse). 412 + need_token without
+            a usable app token; 400 bad link; 404 unknown thing/file; 413 over 200 MB; 502/504 Thingiverse."""
+            from beambam import thingiverse as tv
+            body = self._json_body()
+            token = _thingiverse_token()
+            if token is None:
+                self._thingiverse_refusal(tv.ThingiverseError(
+                    "this beambam has no Thingiverse app token yet", 412, need_token=True))
+                return
+            client = tv.Client(token)
+            try:
+                if path == "/import/thingiverse":
+                    link = body.get("url")
+                    if not isinstance(link, str):
+                        raise tv.ThingiverseError('expected {"url": "<a Thingiverse link>"}', 400)
+                    self._send_json(tv.list_thing(client, link))
+                    return
+                thing = body.get("thing")
+                file_id = body.get("file")
+                if isinstance(thing, str):
+                    thing = tv.parse_thing_id(thing)
+                if (not isinstance(thing, int) or isinstance(thing, bool)
+                        or not isinstance(file_id, int) or isinstance(file_id, bool)):
+                    raise tv.ThingiverseError('expected {"thing": <thing number>, "file": <file id>}', 400)
+                name, data = tv.fetch_file(client, thing, file_id)
+            except tv.ThingiverseError as e:
+                self._thingiverse_refusal(e)
+                return
+            ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:120] or "thingiverse.stl"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{ascii_name}"; '
+                             f"filename*=UTF-8''{urllib.parse.quote(name, safe='')}")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
 
         def _handle_connect(self) -> None:
             """POST /connect {"file": <a sliced file on this machine>, "name"?} — hand it to Bambu Connect here
@@ -1481,6 +1548,9 @@ def _serve_http(bind: str,
                 return
             if path == "/connect":
                 self._handle_connect()
+                return
+            if path in ("/import/thingiverse", "/import/thingiverse/file"):
+                self._handle_thingiverse(path)
                 return
             # Item #57: AI assistant — POST chat.
             if path == "/assistant/chat":
