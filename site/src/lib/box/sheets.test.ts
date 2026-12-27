@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import Module from 'manifold-3d';
 
 import type { ManifoldModule } from '../print/meshops';
-import { layOutFlat } from './plates';
+import { creased, layOutFlat } from './plates';
 import { assembleSheets, flatPanels, orient, readSheets, splitPanel } from './sheets';
 
 let mod: ManifoldModule;
@@ -117,5 +117,15 @@ describe('printing flat', () => {
         let zmax = 0;
         for (let i = 2; i < innerLid.inlay!.positions.length; i += 3) zmax = Math.max(zmax, innerLid.inlay!.positions[i]);
         expect(zmax).toBeCloseTo(0.4, 4);                  // the first two layers
+    });
+});
+
+describe('assembled view', () => {
+    test('creased() splits vertices only where faces turn, keeping every triangle', () => {
+        const cube = mod.Manifold.cube([10, 10, 10]).getMesh();
+        const mesh = { positions: new Float32Array(cube.vertProperties), indices: new Uint32Array(cube.triVerts) };
+        const c = creased(mesh);
+        expect(c.indices.length).toBe(mesh.indices.length);
+        expect(c.positions.length / 3).toBe(24);          // 4 corners per face, 6 faces
     });
 });

@@ -163,6 +163,38 @@ export function flatPlate3mf(plate: FlatPlate, box: SheetBox, bed: { w: number; 
 }
 
 /**
+ * Split shared vertices where faces meet at an angle, so a viewer that averages normals per vertex (beambam's own
+ * preview does) shows flat panels flat instead of rounded. Only for the assembled view: a printed part keeps its
+ * welded, manifold mesh. Vertices are shared only between triangles whose normals agree (quantised to ~1 degree).
+ */
+export function creased(mesh: SimpleMesh): SimpleMesh {
+    const { positions: p, indices: idx } = mesh;
+    const key = new Map<string, number>();
+    const out: number[] = [];
+    const tris = new Uint32Array(idx.length);
+    for (let t = 0; t < idx.length; t += 3) {
+        const [a, b, c] = [idx[t] * 3, idx[t + 1] * 3, idx[t + 2] * 3];
+        const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+        const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        nx = Math.round((nx / len) * 60); ny = Math.round((ny / len) * 60); nz = Math.round((nz / len) * 60);
+        for (let k = 0; k < 3; k++) {
+            const v = idx[t + k];
+            const id = `${v},${nx},${ny},${nz}`;
+            let n = key.get(id);
+            if (n === undefined) {
+                n = out.length / 3;
+                out.push(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]);
+                key.set(id, n);
+            }
+            tris[t + k] = n;
+        }
+    }
+    return { positions: new Float32Array(out), indices: tris };
+}
+
+/**
  * The closed box as one 3MF (for looking at, not printing): every panel where it sits, filament 1 = outer wood,
  * 2 = inner wood, 3 = engraving. `lidLift` raises the lid (and its caps / inner lid) to show the inside.
  */
@@ -177,8 +209,12 @@ export function assembled3mf(box: SheetBox, lidLift = 0, bed: { w: number; d: nu
             return out;
         };
         const group = p.inlay ? p.id : undefined;
-        parts.push({ positions: at(p.solid), indices: p.solid.indices, filament: p.layer === 'outer' ? 1 : 2, name: p.id, group });
-        if (p.inlay) parts.push({ positions: at(p.inlay), indices: p.inlay.indices, filament: 3, name: `${p.id} engraving`, group });
+        const solid = creased(p.solid);
+        parts.push({ positions: at(solid), indices: solid.indices, filament: p.layer === 'outer' ? 1 : 2, name: p.id, group });
+        if (p.inlay) {
+            const ink = creased(p.inlay);
+            parts.push({ positions: at(ink), indices: ink.indices, filament: 3, name: `${p.id} engraving`, group });
+        }
     }
     return writeEdited3mf(parts, {
         filaments: [{ colour: box.colours.outer, type: 'PLA' }, { colour: box.colours.inner, type: 'PLA' }, { colour: box.colours.engrave, type: 'PLA' }],
