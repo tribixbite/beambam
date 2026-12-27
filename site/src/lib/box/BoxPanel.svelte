@@ -1,13 +1,16 @@
 <!--
   Make a box (print page, step 02): a storage box with a lid, separators and SVG artwork, built for printing.
-  Start from a Boxsmith project export or from scratch; add SVG artwork to any face (cut through or engraved);
+  Copy a Boxsmith box exactly from its exported cut sheets (panels with finger joints, `sheets.ts`), or design one
+  here: start from a Boxsmith project export or from scratch; add SVG artwork to any face (cut through or engraved);
   Build lays the pieces out on one-colour plates, and each plate opens in the print flow like a dropped file.
 -->
 <script lang="ts">
     import { manifold } from '../print/manifold-client';
     import { readBoxsmith } from './boxsmith';
     import { buildBox, type BuiltBox } from './build';
-    import { layOut, plate3mf, plateFileName, type Plate } from './plates';
+    import { strFromU8, unzipSync } from 'fflate';
+    import { assembled3mf, flatPlate3mf, flatPlateFileName, layOut, layOutFlat, plate3mf, plateFileName, type FlatPlate, type Plate } from './plates';
+    import { assembleSheets, DEFAULT_KERF, flatPanels, readSheets, type SheetBox } from './sheets';
     import { defaultSpec, FACE_NAMES, specProblems, type BoxSpec, type FaceName } from './spec';
     import { readSvg } from './svgart';
 
@@ -40,6 +43,70 @@
 
     const artFaces = $derived((Object.keys(spec.faces) as FaceName[]).filter((f) => spec.faces[f]));
     const problems = $derived(specProblems({ ...spec, grid: useGrid ? grid : null }));
+
+    // ---- Exact copy from Boxsmith cut sheets --------------------------------------------------------------
+    let sheetFiles = $state<{ name: string; text: string }[]>([]);
+    let sheetTitle = $state('');
+    let kerf = $state(DEFAULT_KERF);
+    let copy = $state<{ box: SheetBox; plates: FlatPlate[]; notes: string[] } | null>(null);
+
+    async function takeSheets(e: Event): Promise<void> {
+        const input = e.currentTarget as HTMLInputElement;
+        const list = [...(input.files ?? [])];
+        input.value = '';
+        if (!list.length) return;
+        error = '';
+        copy = null;
+        const files: { name: string; text: string }[] = [];
+        try {
+            for (const f of list) {
+                if (/\.zip$/i.test(f.name)) {
+                    for (const [name, data] of Object.entries(unzipSync(new Uint8Array(await f.arrayBuffer())))) {
+                        if (/\.svg$/i.test(name)) files.push({ name, text: strFromU8(data) });
+                    }
+                } else files.push({ name: f.name, text: await f.text() });
+            }
+            readSheets(files);     // fail now, in words, if these are not Boxsmith sheets
+            sheetFiles = files;
+            sheetTitle ||= list[0].name.replace(/\.(zip|svg)$/i, '').replace(/[-_ ]*(svg|sheets?)$/i, '');
+        } catch (err) {
+            error = `${list[0].name}: ${err instanceof Error ? err.message : String(err)}`;
+        }
+    }
+
+    async function buildCopy(): Promise<void> {
+        error = '';
+        busy = true;
+        copy = null;
+        try {
+            const mod = await manifold();
+            const sheets = readSheets($state.snapshot(sheetFiles));
+            sheets.title = sheetTitle.trim() || sheets.title;
+            const box = assembleSheets(mod, sheets, kerf);
+            const flat = flatPanels(mod, box, kerf);
+            copy = { box, plates: layOutFlat(flat.pieces), notes: [...box.notes, ...flat.notes] };
+        } catch (err) {
+            error = `Could not build the copy: ${err instanceof Error ? err.message : String(err)}`;
+        } finally {
+            busy = false;
+        }
+    }
+
+    const safeName = (t: string): string => t.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'box';
+    async function assembledFile(lift: number): Promise<File> {
+        const box = copy!.box;
+        return new File([await assembled3mf(box, lift)], `${safeName(box.title)} - assembled${lift ? ' open' : ''}.3mf`, { type: 'model/3mf' });
+    }
+    async function flatFile(p: FlatPlate, i: number): Promise<File> {
+        return new File([await flatPlate3mf(p, copy!.box)], flatPlateFileName(copy!.box.title, p, i), { type: 'model/3mf' });
+    }
+    function save(f: File): void {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(f);
+        a.download = f.name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    }
 
     async function importBoxsmith(e: Event): Promise<void> {
         const f = (e.currentTarget as HTMLInputElement).files?.[0];
@@ -121,6 +188,45 @@
 
 {#if open}
     <div class="bx">
+        <fieldset class="bx-art">
+            <legend class="pp-legend">Copy a Boxsmith box exactly</legend>
+            <label class="pp-field">
+                <span>Boxsmith cut sheets (.zip or .svg)</span>
+                <input class="pp-input" type="file" accept=".zip,.svg,application/zip,image/svg+xml" multiple {disabled} onchange={takeSheets} />
+                <span class="pp-small pp-muted">In Boxsmith: Export files, then SVG · All sheets (.zip). Every panel is copied as cut, finger joints included, and printed flat.</span>
+            </label>
+            {#if sheetFiles.length}
+                <div class="bx-grid3">
+                    <label>Name<input class="pp-input" bind:value={sheetTitle} /></label>
+                    <label>Laser kerf of the sheets (mm)<input class="pp-input" type="number" min="0" max="1" step="0.01" bind:value={kerf} /></label>
+                </div>
+                <button type="button" class="pp-btn primary wide" disabled={disabled || busy} onclick={buildCopy}>{busy ? 'Building…' : `Build the copy (${sheetFiles.length} sheet${sheetFiles.length > 1 ? 's' : ''})`}</button>
+            {/if}
+            {#if copy}
+                <div class="pp-card bx-result" aria-live="polite">
+                    <div>{copy.box.panels.length} panels · outside {copy.box.outside.map((v) => v.toFixed(1)).join(' x ')} mm (lid on)</div>
+                    {#each copy.notes as n (n)}<div class="pp-small pp-muted">{n}</div>{/each}
+                    <div class="pp-row">
+                        <button type="button" class="pp-btn" {disabled} onclick={async () => onfile(await assembledFile(0))}>View the closed box</button>
+                        <button type="button" class="pp-btn" {disabled} onclick={async () => onfile(await assembledFile(60))}>View it open</button>
+                        <button type="button" class="pp-btn" onclick={async () => save(await assembledFile(0))}>Download assembled .3mf</button>
+                    </div>
+                    <span class="pp-small pp-muted">The assembled file is for looking at (panels in place, three colours); print the plates below.</span>
+                    {#each copy.plates as p, i (i)}
+                        <div class="bx-plate">
+                            <span>Plate {i + 1} · {p.layer} wood · {p.pieces.map((x) => x.piece.name).join(', ')}</span>
+                            <div class="pp-row">
+                                <button type="button" class="pp-btn primary" {disabled} onclick={async () => onfile(await flatFile(p, i))}>Print this plate</button>
+                                <button type="button" class="pp-btn" onclick={async () => save(await flatFile(p, i))}>Download .3mf</button>
+                            </div>
+                        </div>
+                    {/each}
+                    <span class="pp-small pp-muted">Panels print face down: filament 1 is the wood colour, filament 2 the engraving (the first two layers only). Glue the finger joints; join split panels by their dovetails.</span>
+                </div>
+            {/if}
+        </fieldset>
+
+        <h3 class="pp-legend">Or design one here</h3>
         <label class="pp-field">
             <span>Start from a Boxsmith project</span>
             <input class="pp-input" type="file" accept=".json,application/json" {disabled} onchange={importBoxsmith} />

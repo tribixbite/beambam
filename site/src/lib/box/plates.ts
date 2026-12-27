@@ -7,6 +7,7 @@
 import { writeEdited3mf, type EditedPart } from '../print/edited3mf';
 import type { SimpleMesh } from '../print/meshops';
 import type { BoxPiece, BuiltBox } from './build';
+import type { FlatPiece, SheetBox } from './sheets';
 import type { BoxSpec } from './spec';
 
 /** The X2D's plate, mm. One-colour plates may use all of it (the left nozzle reaches every point). */
@@ -91,4 +92,102 @@ export function plate3mf(plate: Plate, spec: BoxSpec, bed: { w: number; d: numbe
 export function plateFileName(spec: BoxSpec, plate: Plate, index: number): string {
     const safe = spec.title.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'box';
     return `${safe} - ${index + 1} ${plate.colour} (${plate.pieces.map((p) => p.piece.name).join(', ')}).3mf`;
+}
+
+/** A plate of flat panels (Boxsmith cut sheets): one wood colour, plus the engraving inlays as filament 2. */
+export interface FlatPlate {
+    layer: 'outer' | 'inner';
+    pieces: { piece: FlatPiece; x: number; y: number }[];
+}
+
+/** Shelf-pack flat pieces per wood, largest first (their footprint already includes any turn to fit). */
+export function layOutFlat(pieces: FlatPiece[], bed: { w: number; d: number } = BED): FlatPlate[] {
+    const plates: FlatPlate[] = [];
+    for (const layer of ['outer', 'inner'] as const) {
+        const todo = pieces.filter((p) => p.layer === layer).sort((a, b) => b.size[1] - a.size[1] || b.size[0] - a.size[0]);
+        // First fit over every open plate's rows, so small pieces fill gaps left by large ones.
+        const open: { plate: FlatPlate; rows: { y: number; h: number; x: number }[]; top: number }[] = [];
+        for (const piece of todo) {
+            const [pw, pd] = piece.size;
+            let placed = false;
+            for (const o of open) {
+                for (const r of o.rows) {
+                    if (pd <= r.h && r.x + pw + EDGE <= bed.w) {
+                        o.plate.pieces.push({ piece, x: r.x + pw / 2, y: r.y + pd / 2 });
+                        r.x += pw + GAP;
+                        placed = true;
+                        break;
+                    }
+                }
+                if (placed) break;
+                if (o.top + pd + EDGE <= bed.d) {
+                    o.rows.push({ y: o.top, h: pd, x: EDGE + pw + GAP });
+                    o.plate.pieces.push({ piece, x: EDGE + pw / 2, y: o.top + pd / 2 });
+                    o.top += pd + GAP;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                const plate: FlatPlate = { layer, pieces: [{ piece, x: EDGE + pw / 2, y: EDGE + pd / 2 }] };
+                plates.push(plate);
+                open.push({ plate, rows: [{ y: EDGE, h: pd, x: EDGE + pw + GAP }], top: EDGE + pd + GAP });
+            }
+        }
+    }
+    for (const p of plates) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const { piece, x, y } of p.pieces) {
+            x0 = Math.min(x0, x - piece.size[0] / 2); x1 = Math.max(x1, x + piece.size[0] / 2);
+            y0 = Math.min(y0, y - piece.size[1] / 2); y1 = Math.max(y1, y + piece.size[1] / 2);
+        }
+        const dx = bed.w / 2 - (x0 + x1) / 2, dy = bed.d / 2 - (y0 + y1) / 2;
+        for (const it of p.pieces) { it.x += dx; it.y += dy; }
+    }
+    return plates;
+}
+
+/** A flat plate's 3MF: filament 1 = the wood colour, filament 2 = the engraving (inlay parts, first layers). */
+export function flatPlate3mf(plate: FlatPlate, box: SheetBox, bed: { w: number; d: number } = BED): Promise<Blob> {
+    const parts: EditedPart[] = [];
+    for (const [i, { piece, x, y }] of plate.pieces.entries()) {
+        const group = piece.inlay ? `p${i}` : undefined;
+        parts.push({ positions: moved(piece.body, x, y), indices: piece.body.indices, filament: 1, name: `${box.title} - ${piece.name}`, group });
+        if (piece.inlay) parts.push({ positions: moved(piece.inlay, x, y), indices: piece.inlay.indices, filament: 2, name: `${piece.name} engraving`, group });
+    }
+    const wood = plate.layer === 'outer' ? box.colours.outer : box.colours.inner;
+    return writeEdited3mf(parts, {
+        filaments: [{ colour: wood, type: 'PLA' }, { colour: box.colours.engrave, type: 'PLA' }],
+        bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d }
+    });
+}
+
+/**
+ * The closed box as one 3MF (for looking at, not printing): every panel where it sits, filament 1 = outer wood,
+ * 2 = inner wood, 3 = engraving. `lidLift` raises the lid (and its caps / inner lid) to show the inside.
+ */
+export function assembled3mf(box: SheetBox, lidLift = 0, bed: { w: number; d: number } = BED): Promise<Blob> {
+    const lidParts = new Set(['lid', 'innerlid', 'capfront', 'capback', 'capleft', 'capright']);
+    const parts: EditedPart[] = [];
+    for (const p of box.panels) {
+        const dz = lidParts.has(p.id) ? lidLift : 0;
+        const at = (m: SimpleMesh): Float32Array => {
+            const out = moved(m, bed.w / 2, bed.d / 2);
+            for (let i = 2; i < out.length; i += 3) out[i] += dz;
+            return out;
+        };
+        const group = p.inlay ? p.id : undefined;
+        parts.push({ positions: at(p.solid), indices: p.solid.indices, filament: p.layer === 'outer' ? 1 : 2, name: p.id, group });
+        if (p.inlay) parts.push({ positions: at(p.inlay), indices: p.inlay.indices, filament: 3, name: `${p.id} engraving`, group });
+    }
+    return writeEdited3mf(parts, {
+        filaments: [{ colour: box.colours.outer, type: 'PLA' }, { colour: box.colours.inner, type: 'PLA' }, { colour: box.colours.engrave, type: 'PLA' }],
+        bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d }
+    });
+}
+
+/** A file name for a flat plate. */
+export function flatPlateFileName(title: string, plate: FlatPlate, index: number): string {
+    const safe = title.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'box';
+    return `${safe} - panels ${index + 1} ${plate.layer}.3mf`;
 }

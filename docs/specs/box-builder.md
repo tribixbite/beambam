@@ -2,8 +2,8 @@
 
 **Status**: In progress
 **Area**: web UI
-**Primary source**: `site/src/lib/box/` (`spec.ts`, `build.ts`, `plates.ts`, `boxsmith.ts`, `svgart.ts`, `BoxPanel.svelte`)
-**Tests**: `site/src/lib/box/box.test.ts`; shell run: `site/scripts/box.ts`
+**Primary source**: `site/src/lib/box/` (`spec.ts`, `build.ts`, `plates.ts`, `boxsmith.ts`, `svgart.ts`, `sheets.ts`, `BoxPanel.svelte`)
+**Tests**: `site/src/lib/box/box.test.ts`, `sheets.test.ts`; shell runs: `site/scripts/box.ts`, `site/scripts/boxsheets.ts`
 
 ## Summary
 
@@ -19,7 +19,34 @@ print as it is (3 mm sheet walls, finger joints, kerf), and a box as wide as the
 two-colour piece on an X2D: the right nozzle cannot reach the plate's left 20.5 mm, and colour changes on one
 nozzle cost minutes per layer.
 
-## How it works
+## Two ways in
+
+1. **Exact copy from Boxsmith cut sheets** (`sheets.ts`): the SVG export (Export files > SVG · All sheets, a .zip of
+   one SVG per wood). Each part is a `<path id="front">` (outline + cut-outs, even-odd, finger joints, grown by half
+   the kerf) with its engraving in `<path id="front-engrave">`. `readSheets` -> `assembleSheets` (each panel turned
+   upright by `orient`, shrunk by half the kerf, extruded to the sheet thickness, placed) -> `assembled3mf` (closed
+   or lid lifted; filament 1 outer wood, 2 inner wood, 3 engraving) and `flatPanels` -> `layOutFlat` ->
+   `flatPlate3mf` (panels face down; engraving = a 0.4 mm inlay part, filament 2, first two layers).
+2. **Design here** (`spec.ts` / `build.ts`, below): nested one-colour pieces, from a Boxsmith project export or
+   from scratch, with SVG artwork.
+
+### Cut-sheet invariants (each found by rendering against Boxsmith's preview)
+
+1. Orientation (`orient`): walls and liner walls stand on the long edge their outline covers least (their tabs);
+   lid caps AND separators stand on the edge covered most (caps hang from their fingered top; separators' end
+   posts hook into slots in the liner's top, so their 14 mm body is at the floor). Upside-down separators overlap
+   the liner walls by 49 mm³ each: check with the pairwise-overlap script (0 for a correct assembly).
+2. Flat panels (lid, base) are turned back with the packer's own quarter turn, read off the walls drawn across the
+   sheet (all q = 3 on the checked export); the inner lid is turned whichever way puts more of its engraving under
+   the lid's cut-outs (it is drawn independently).
+3. Frames are right-handed with the origin at the part's corner, shifted out by half the kerf so the shrunk
+   outline lands on the nominal size.
+4. A panel wider than the plate (X2D 256 mm; a 245 mm-inside box's lid is 264 mm) is cut where the seam crosses no
+   cut-out, nearest an end (`splitPanel`: one piece with all the art + a strip), with dovetail keys; the inner lid's
+   seam is kept 25 mm from the lid's, so the glued pair laps.
+5. Printed joints get `PRINT_FIT` 0.05 mm per side on top of the kerf correction (untested on a print).
+
+## How it works (design here)
 
 ```
 Boxsmith export (.json) ──readBoxsmith──▶ BoxSpec ◀── panel fields, readSvg(SVG) per face
@@ -62,6 +89,11 @@ Wall thicknesses and fits are print values (`PRINT_DEFAULTS`), not the laser she
 
 ## Verification
 
+- Cut sheets, checked 2026-12-27 on the 8 x 3 Pokémon export: 24 panels, outside 263.8 x 138.8 x 37 mm, zero
+  pairwise overlap; renders match Boxsmith's preview (lid art with the inner lid's engraving in the ball, front
+  wall art, separators with posts). 7 flat plates all sliced for the X2D: 26.2 h, 393 g in total; 2 tool changes
+  per plate with an engraving (layers 1-2).
+
 - `env -u BUN_BINARY_PATH bun test src/lib/box` (17 tests: geometry, cut/engrave volumes, islands, grid, insert,
   Boxsmith import, SVG reading, plates).
 - `bun scripts/box.ts <export.json> <out>`: writes the plate 3MFs and `assembled.obj`; slice each plate through a
@@ -70,6 +102,8 @@ Wall thicknesses and fits are print values (`PRINT_DEFAULTS`), not the laser she
   regions" for the tops of its wall cut-outs (1.6 mm deep bridges).
 
 ## Known limitations / future work
+
+- Cut sheets: square boxes only (no rounded / folio styles, bows, QR card); kerf is entered, not read (0.15 default).
 
 - Boxsmith's generated patterns (kumiko etc.), ribbons/bows, lettering and motifs are not rebuilt (reported).
 - `lidHeight` is read as the lid skirt height (unconfirmed; `TODO` in `boxsmith.ts`).

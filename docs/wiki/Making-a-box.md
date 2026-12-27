@@ -3,7 +3,23 @@
 On the print page, step 02 has **Make a box**: a storage box with a lift-off lid, separators and your own
 artwork cut through or engraved on any face, printed in two colours.
 
-## How the box is made
+## Copy a Boxsmith box exactly
+
+If you designed the box in Boxsmith, export its cut sheets (Export files, then SVG · All sheets: a .zip) and open the
+.zip under **Copy a Boxsmith box exactly**. Every panel is copied as the laser would cut it, finger joints and
+artwork included, and printed flat, face down:
+
+- **View the closed box** / **View it open** show the assembled copy in the preview; **Download assembled .3mf** saves
+  it (for looking at: the panels sit in place, in the two wood colours and a dark engraving colour).
+- Each **plate** is one wood colour; engravings print as a dark inlay in the first two layers (filament 2).
+- Panels wider than the plate (a big lid or base) are printed as one piece with all the artwork plus a strip,
+  joined by dovetails. Glue the finger joints.
+
+Set the laser kerf if you changed it in Boxsmith (0.15 mm by default).
+
+## Designing one here
+
+### How the box is made
 
 Like a layered laser-cut box, it is an outer colour with the artwork cut through it over an inner colour that
 shows through:
