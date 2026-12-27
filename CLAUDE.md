@@ -62,6 +62,10 @@ Running GUI apps (BambuStudio / wxWidgets 3.3) on termux-x11. These lessons were
   A1 caddy): the G-code took PETG temperatures but `filament_type` stayed PLA. Run `project_sync.adopt_project` first
   for a real material change. `bed_temperature_too_high_than_filament` appears on that unmodified A1 project too: it
   comes from the retarget, not the model.
+- **`slice_info.config` names filament 1 for every single-filament plate** of a sliced project, whatever filament the
+  plate really uses, and a plate's first filament gets no `M1020` in the G-code. To prove which filament a plate
+  prints, slice a throwaway copy with that filament's `nozzle_temperature` set to an odd value (e.g. 233) and read
+  the plate's first `M104` (2026-12-23, Yoto caddy).
 - **Official Bambu Studio CLI off the phone (2026-11-26, CI job `slicer`, v02.09.02.62):** the Linux AppImage
   (`--appimage-extract`, run `squashfs-root/AppRun`; needs GTK/WebKit/GStreamer libs on a bare runner) and the
   Windows zip ship NO `*_full` profile folders (macOS's .app does) — `beambam slicer install` flattens them.
