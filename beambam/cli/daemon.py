@@ -382,7 +382,8 @@ def cmd_daemon(args: argparse.Namespace) -> int:
                        "allowed_hosts": list(
                            getattr(args, "allow_host", None) or []),
                        "cors_origins": resolve_cors_origins(args),
-                       "camera_url": getattr(args, "camera_url", None)},
+                       "camera_url": getattr(args, "camera_url", None),
+                       "thingiverse_token": getattr(args, "thingiverse_token", "") or None},
                daemon=True).start()
         if getattr(args, "camera", False):
             # Only once the API is up: a daemon that exits on a failed bind must not leave a proxy behind.

@@ -9,6 +9,8 @@
  *   POST /print/plan         {file, slot?} -> filament -> spool plan (touches nothing)
  *   POST /print              {file, slot, confirm: true, accept_warnings} -> 202 {poll}
  *   POST /control/<verb>     pause | resume | stop with {}
+ *   POST /import/thingiverse       {url} -> a Thingiverse thing and its files (the daemon fetches)
+ *   POST /import/thingiverse/file  {thing, file} -> that file's bytes
  *
  * The daemon answers browser POSTs only from origins it was started with (`--cors-origin`).
  * Every failure becomes a `DaemonError` whose message says what to do in plain words.
@@ -26,7 +28,10 @@ const SLICE_TIMEOUT_MS = 30 * 60_000;
 const PRINT_TIMEOUT_MS = 240_000;
 
 /** Why a call failed, so the page can show the right fix. */
-export type FailKind = 'unreachable' | 'origin' | 'auth' | 'busy' | 'bad-request' | 'printer' | 'timeout' | 'http';
+export type FailKind =
+    | 'unreachable' | 'origin' | 'auth' | 'busy' | 'bad-request' | 'printer' | 'timeout' | 'http'
+    /** The daemon has no usable Thingiverse app token: the message says how to make one. */
+    | 'thingiverse-token';
 
 export class DaemonError extends Error {
     constructor(
@@ -110,6 +115,71 @@ export interface Health {
     uptime: number | null;
     /** The daemon can re-exec itself (POST /restart). */
     restartable: boolean;
+    /** POST /import/thingiverse has an app token to use; null from a beambam without Thingiverse import. */
+    thingiverseToken: boolean | null;
+}
+
+/** A Thingiverse thing as POST /import/thingiverse describes it. */
+export interface Thing {
+    id: number;
+    name: string;
+    /** Its page on thingiverse.com. */
+    url: string;
+    creator: string;
+    creatorUrl: string | null;
+    /** The licence's name, e.g. "Creative Commons - Attribution - Non-Commercial" ('' when not given). */
+    license: string;
+    /** The licence forbids commercial use. */
+    nonCommercial: boolean;
+    thumbnail: string | null;
+}
+
+/** One file of a thing. `printable`: the print flow opens it (.stl .3mf .obj); a zip or other file is listed
+ * so the user sees it, but cannot be opened here. */
+export interface ThingFile {
+    id: number;
+    name: string;
+    size: number | null;
+    kind: 'printable' | 'zip' | 'other';
+    thumbnail: string | null;
+}
+
+export interface ThingListing {
+    thing: Thing;
+    files: ThingFile[];
+}
+
+/** Statuses /import/thingiverse answers with its own words (read them, not the generic HTTP wording). */
+const THINGIVERSE_STATUSES = new Set([400, 404, 412, 413, 415, 502, 503, 504]);
+
+/** A Thingiverse refusal as a DaemonError: no token -> its steps; else Thingiverse's words. */
+function thingiverseError(status: number, body: Json): DaemonError {
+    if (body.need_token === true) {
+        const help = typeof body.token_help === 'string' ? body.token_help : '';
+        return new DaemonError(`${replyError(body) || 'beambam has no Thingiverse app token'}. ${help}`.trim(),
+            'thingiverse-token', status, body);
+    }
+    return new DaemonError(`Thingiverse import: ${replyError(body) || `HTTP ${status}`}`,
+        status === 400 ? 'bad-request' : 'http', status, body);
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** The file name in a Content-Disposition header (RFC 5987 `filename*` first), or ''. */
+export function dispositionName(header: string | null): string {
+    if (!header) return '';
+    const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+    if (star) {
+        try {
+            return decodeURIComponent(star[1].trim());
+        } catch {
+            /* malformed: fall back to the plain name */
+        }
+    }
+    const plain = /filename\s*=\s*"([^"]*)"/i.exec(header) ?? /filename\s*=\s*([^;]+)/i.exec(header);
+    return plain ? plain[1].trim() : '';
 }
 
 /** `/healthz` `slicer` ({ready, problem, …}) → why it cannot slice, '' when it can, null when absent. */
@@ -325,7 +395,8 @@ export class Daemon {
             signing: signingOf(body.signing),
             bambuConnect: typeof body.bambu_connect === 'string' ? body.bambu_connect : null,
             uptime: typeof body.uptime_s === 'number' ? body.uptime_s : null,
-            restartable: body.restartable === true
+            restartable: body.restartable === true,
+            thingiverseToken: typeof body.thingiverse_token === 'boolean' ? body.thingiverse_token : null
         };
     }
 
@@ -536,6 +607,88 @@ export class Daemon {
         }, 'No answer from the printer yet: check it before trying again', () => new DaemonError(
             'Lost contact with beambam after it took the print: it may have started. Check the printer before trying again.',
             'http'));
+    }
+
+    /**
+     * A Thingiverse thing and its files, read by the daemon (POST /import/thingiverse; the page cannot reach
+     * Thingiverse itself). `link` is what the user pasted. Throws a DaemonError: kind `thingiverse-token` when the
+     * daemon has no app token (its message says how to make one), else Thingiverse's own words.
+     */
+    async thingiverse(link: string): Promise<ThingListing> {
+        const { status, body } = await this.postJson('/import/thingiverse', { url: link },
+            (s) => THINGIVERSE_STATUSES.has(s), 60_000);
+        if (status !== 200) throw thingiverseError(status, body);
+        const t = (body.thing && typeof body.thing === 'object' ? body.thing : {}) as Json;
+        const files: ThingFile[] = [];
+        for (const raw of Array.isArray(body.files) ? body.files : []) {
+            if (!raw || typeof raw !== 'object') continue;
+            const f = raw as Json;
+            const id = num(f.id);
+            const name = str(f.name);
+            if (id === null || !name) continue;
+            const kind = f.kind === 'printable' || f.kind === 'zip' ? f.kind : 'other';
+            files.push({ id, name, size: num(f.size), kind, thumbnail: strOrNull(f.thumbnail) });
+        }
+        const id = num(t.id) ?? 0;
+        return {
+            thing: {
+                id,
+                name: str(t.name) || `thing:${id}`,
+                url: str(t.url) || `https://www.thingiverse.com/thing:${id}`,
+                creator: str(t.creator),
+                creatorUrl: strOrNull(t.creator_url),
+                license: str(t.license),
+                nonCommercial: t.non_commercial === true,
+                thumbnail: strOrNull(t.thumbnail)
+            },
+            files
+        };
+    }
+
+    /**
+     * Download file `fileId` of thing `thingId` through the daemon (POST /import/thingiverse/file). Resolves with
+     * its name (from Content-Disposition, else `fallbackName`) and bytes.
+     */
+    async thingiverseFile(thingId: number, fileId: number, fallbackName: string): Promise<{ name: string; blob: Blob }> {
+        let res: Response;
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), UPLOAD_TIMEOUT_MS);
+        try {
+            res = await this.fetchImpl(`${this.url}/import/thingiverse/file`, {
+                ...this.init({
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ thing: thingId, file: fileId })
+                }),
+                signal: ctl.signal
+            });
+        } catch {
+            clearTimeout(t);
+            throw await this.diagnoseNetworkFailure(ctl.signal.aborted);
+        }
+        try {
+            if (!res.ok) {
+                let body: Json = {};
+                try {
+                    const parsed: unknown = await res.json();
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Json;
+                } catch {
+                    /* not JSON */
+                }
+                if (res.status === 401 || res.status === 403) {
+                    // The daemon's own refusals (access token, origin): word them like every other call.
+                    throw new DaemonError(res.status === 401
+                        ? `beambam at ${this.url} needs its access token: enter the --auth-token it was started with.`
+                        : `beambam refused this page (${this.origin}): ${replyError(body) || 'origin not allowed'}.`,
+                    res.status === 401 ? 'auth' : 'origin', res.status, body);
+                }
+                throw thingiverseError(res.status, body);
+            }
+            const blob = await res.blob();
+            return { name: dispositionName(res.headers.get('Content-Disposition')) || fallbackName, blob };
+        } finally {
+            clearTimeout(t);
+        }
     }
 
     /**

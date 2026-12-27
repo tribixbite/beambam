@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { Daemon, DaemonError, type FetchLike, headerName, normaliseUrl, signingOf, slicerProblem, startCommand, versionAtLeast } from './daemon';
+import { Daemon, DaemonError, dispositionName, type FetchLike, headerName, normaliseUrl, signingOf, slicerProblem, startCommand, versionAtLeast } from './daemon';
 
 type Route = (init: RequestInit) => [number, unknown] | 'refuse';
 
@@ -36,7 +36,7 @@ describe('Daemon', () => {
         const d = new Daemon('http://127.0.0.1:8765', { origin: ORIGIN, fetchImpl: fake({
             '/healthz': () => [503, { healthy: false, version: '1.7.0', capabilities: ['slice-options'], last_message_age_s: 99 }]
         }) });
-        expect(await d.health()).toEqual({ healthy: false, version: '1.7.0', capabilities: ['slice-options'], lastMessageAge: 99, printerSilent: true, camera: null, slicerProblem: null, signing: null, bambuConnect: null, uptime: null, restartable: false });
+        expect(await d.health()).toEqual({ healthy: false, version: '1.7.0', capabilities: ['slice-options'], lastMessageAge: 99, printerSilent: true, camera: null, slicerProblem: null, signing: null, bambuConnect: null, uptime: null, restartable: false, thingiverseToken: null });
     });
 
     test('health says whether it can sign, and whether Bambu Connect can take the file instead', async () => {
@@ -215,4 +215,74 @@ describe('jobs and starting', () => {
         expect(e.message).toContain('changed since this plan');
         expect(e.body.plan.digest).toBe('b');
     }, 20000);
+});
+
+describe('Thingiverse import', () => {
+    const LISTING = {
+        ok: true,
+        thing: { id: 5421631, name: 'CrunchLabs Disc Launcher', url: 'https://www.thingiverse.com/thing:5421631',
+                 creator: 'maker', creator_url: null, license: 'Creative Commons - Attribution - Non-Commercial',
+                 non_commercial: true, thumbnail: 'https://cdn.thingiverse.com/t.jpg' },
+        files: [
+            { id: 10, name: 'Disc.stl', size: 806884, kind: 'printable', thumbnail: null },
+            { id: 12, name: 'all.zip', size: 9, kind: 'zip', thumbnail: null },
+            { id: 'x', name: 'broken' }
+        ],
+        printable: 1
+    };
+
+    test('lists a thing: licence, creator, files (malformed rows dropped)', async () => {
+        const calls: [string, RequestInit][] = [];
+        const d = new Daemon('http://127.0.0.1:8765', { origin: ORIGIN, fetchImpl: fake({
+            '/import/thingiverse': () => [200, LISTING] }, calls) });
+        const got = await d.thingiverse('https://www.thingiverse.com/thing:5421631/files');
+        expect(got.thing.nonCommercial).toBe(true);
+        expect(got.thing.license).toContain('Non-Commercial');
+        expect(got.files.map((f) => [f.name, f.kind])).toEqual([['Disc.stl', 'printable'], ['all.zip', 'zip']]);
+        expect(JSON.parse(String(calls[0][1].body))).toEqual({ url: 'https://www.thingiverse.com/thing:5421631/files' });
+        expect((calls[0][1].headers as Record<string, string>)['Content-Type']).toBe('application/json');
+    });
+
+    test('no app token: a thingiverse-token error carrying the steps', async () => {
+        const d = new Daemon('http://127.0.0.1:8765', { origin: ORIGIN, fetchImpl: fake({
+            '/import/thingiverse': () => [412, { ok: false, error: 'this beambam has no Thingiverse app token yet',
+                need_token: true, token_help: 'Make one at https://www.thingiverse.com/apps/create' }] }) });
+        const err = (await d.thingiverse('thing:1').catch((e: unknown) => e)) as DaemonError;
+        expect(err).toBeInstanceOf(DaemonError);
+        expect(err.kind).toBe('thingiverse-token');
+        expect(err.message).toContain('apps/create');
+    });
+
+    test("Thingiverse's own refusals keep their words (not the printer wording of a 503)", async () => {
+        const d = new Daemon('http://127.0.0.1:8765', { origin: ORIGIN, fetchImpl: fake({
+            '/import/thingiverse': () => [503, { ok: false, error: 'Thingiverse is limiting requests: try again in a minute' }] }) });
+        const err = (await d.thingiverse('thing:1').catch((e: unknown) => e)) as DaemonError;
+        expect(err.message).toBe('Thingiverse import: Thingiverse is limiting requests: try again in a minute');
+        expect(err.message).not.toContain('printer');
+    });
+
+    test('downloads a file: bytes and the name from Content-Disposition', async () => {
+        const stl = new Uint8Array([1, 2, 3, 4]);
+        const calls: RequestInit[] = [];
+        const d = new Daemon('http://127.0.0.1:8765', { origin: ORIGIN, token: 'tok', fetchImpl: (async (_i: RequestInfo | URL, init: RequestInit = {}) => {
+            calls.push(init);
+            return new Response(stl, { status: 200, headers: {
+                'Content-Disposition': `attachment; filename="Disc_.stl"; filename*=UTF-8''Disc%20%C3%A9.stl` } });
+        }) as FetchLike });
+        const got = await d.thingiverseFile(5421631, 10, 'fallback.stl');
+        expect(got.name).toBe('Disc é.stl');
+        expect(new Uint8Array(await got.blob.arrayBuffer())).toEqual(stl);
+        expect(JSON.parse(String(calls[0].body))).toEqual({ thing: 5421631, file: 10 });
+        expect((calls[0].headers as Record<string, string>).Authorization).toBe('Bearer tok');
+        const big = new Daemon('http://127.0.0.1:8765', { origin: ORIGIN, fetchImpl: fake({
+            '/import/thingiverse/file': () => [413, { ok: false, error: 'the file is 300 MB; beambam takes files up to 200 MB' }] }) });
+        expect((await big.thingiverseFile(1, 2, 'x.stl').catch((e: Error) => e.message))).toContain('up to 200 MB');
+    });
+
+    test('Content-Disposition names', () => {
+        expect(dispositionName('attachment; filename="a.stl"')).toBe('a.stl');
+        expect(dispositionName("attachment; filename=\"a.stl\"; filename*=UTF-8''b%20c.stl")).toBe('b c.stl');
+        expect(dispositionName("attachment; filename*=UTF-8''%E0%A4%A.stl; filename=\"ok.stl\"")).toBe('ok.stl');
+        expect(dispositionName(null)).toBe('');
+    });
 });

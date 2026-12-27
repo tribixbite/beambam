@@ -332,6 +332,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Do not allow https://beambam.boo / https://pokefit.party by "
                         "default; only origins given via --cors-origin / "
                         "$BEAMBAM_CORS_ORIGINS may call the API.")
+    d.add_argument("--thingiverse-token", default="", metavar="TOKEN", dest="thingiverse_token",
+                   help="Your Thingiverse app token (make one at https://www.thingiverse.com/apps/create), "
+                        "so POST /import/thingiverse can list a thing's files for beambam.boo's "
+                        "\"Import from Thingiverse\". Default $BEAMBAM_THINGIVERSE_TOKEN, which beambam "
+                        "also reads from ~/.x2d/.env. Sent only to api.thingiverse.com.")
     d.add_argument("--camera", action="store_true",
                    help="Also start the chamber-camera proxy (`beambam cam start`, on --camera-url's "
                         "address) unless one already answers there, so GET /camera.mjpeg and "
