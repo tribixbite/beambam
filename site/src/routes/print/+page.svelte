@@ -14,6 +14,7 @@
     import CameraView from '$lib/print/CameraView.svelte';
     import ColorPaint, { type PaintInfo } from '$lib/print/ColorPaint.svelte';
     import EditPanel, { type EditInfo } from '$lib/print/EditPanel.svelte';
+    import BoxPanel from '$lib/box/BoxPanel.svelte';
     import JobView from '$lib/print/JobView.svelte';
     import MappingPanel from '$lib/print/MappingPanel.svelte';
     import { fileType, type FileType } from '$lib/print/load';
@@ -1107,6 +1108,7 @@
             </div>
         {/if}
         {#if fileError}<div class="pp-msg err" role="alert">{fileError}</div>{/if}
+        <BoxPanel onfile={(f) => void takeFile(f)} disabled={starting} />
     </section>
 
     <!-- 03 PREVIEW + FILAMENTS ------------------------------------------------->

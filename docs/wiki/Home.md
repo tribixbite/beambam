@@ -8,6 +8,7 @@ cloud at print time. These pages are the user guide. For how beambam works insid
 
 - **[Printing a file](Printing-a-file.md)** — bring a 3MF / STL / OBJ, slice it, map your spools, print.
 - **[Colour painting](Colour-painting.md)** — tap a model to paint parts a different colour.
+- **[Making a box](Making-a-box.md)** — a printed box with lid, separators and SVG artwork (or from a Boxsmith project).
 
 ## Getting set up
 

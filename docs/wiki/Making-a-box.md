@@ -1,0 +1,35 @@
+# Making a box
+
+On the print page, step 02 has **Make a box**: a storage box with a lift-off lid, separators and your own
+artwork cut through or engraved on any face, printed in two colours.
+
+## How the box is made
+
+Like a layered laser-cut box, it is an outer colour with the artwork cut through it over an inner colour that
+shows through:
+
+- **Shell** (outer colour): the floor and outer walls.
+- **Liner** (inner colour): slides into the shell; carries the separators and sticks up above the shell so the lid
+  seats on it.
+- **Lid** (outer colour), printed top down.
+- Optional **inner lid plate** (inner colour): glue it inside the lid top; it shows through the lid's cut-outs.
+- Optional **floor insert** (inner colour): one tile per cell.
+
+Each piece is one colour, so no plate needs a colour change. A big box (up to about 248 x 248 mm inside) uses the
+whole plate: map its spool to the **left** nozzle on an X2D, since the right nozzle can't reach the plate's left
+edge.
+
+## Steps
+
+1. Open **Make a box**. Either load a **Boxsmith project** (in Boxsmith, export the project as a .json file; a
+   share link can't be read here) or type the inside size.
+2. Tick **Separators** for a grid of cells, and the inner lid plate / floor insert if you want them.
+3. **Artwork**: pick a face, *cut through* or *engraved*, a width in mm, then **Add SVG…**. Filled shapes are read:
+   convert text and strokes to paths in your drawing program first. Inner-layer faces are seen through the
+   outer faces' cut-outs.
+4. **Build the box**. You get the outside size, each piece and its plates.
+5. **Print this plate** opens a plate in the normal print steps (preview, settings, spools, print), or
+   **Download .3mf** to keep it.
+
+Under **Walls, fit and colours** you can change wall thicknesses, how loosely the liner and lid fit (0.2 and
+0.3 mm per side to start), the engraving depth and the two colours.
