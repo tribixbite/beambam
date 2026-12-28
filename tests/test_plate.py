@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from beambam.plate import (
+    plate_origin,
     PlateInfo,
     _drop_plate_xml,
     _plate_index_of_path,
@@ -513,3 +514,25 @@ def test_extract_plate_moves_an_offbed_wipe_tower_onto_the_plate(tmp_path):
     y = float(ps["wipe_tower_y"][0])
     # On the bed, clear of the X2D right-nozzle exclusion (x>=20.5) and the top edge (tower width 35).
     assert 20.5 <= x <= 256 - 35 and 0 <= y <= 256 - 35
+
+
+def test_plate_origin_follows_bambu_studio_grid():
+    """ceil(sqrt(n)) columns, plates 1.2 x the bed apart, rows toward -Y (PartPlate.cpp)."""
+    assert plate_origin(0, 7, 256, 256) == (0, 0)
+    assert plate_origin(2, 7, 256, 256)[0] == pytest.approx(614.4)
+    assert plate_origin(3, 7, 256, 256) == (0, pytest.approx(-307.2))
+    assert plate_origin(1, 2, 256, 256) == (pytest.approx(307.2), 0)
+
+
+def test_extract_plate_keeps_a_plate_layout_that_fits(tmp_path):
+    """A plate whose objects, moved back from the plate's place in Bambu's grid, fit the bed keeps that layout
+    (a layout of turned parts can fit where a bounding-box re-pack does not)."""
+    src = tmp_path / "p.3mf"
+    model = _EXTRACT_MODEL.replace('transform="1 0 0 0 1 0 0 0 1 400 -300 0"', 'transform="1 0 0 0 1 0 0 0 1 337.2 20 0"')
+    with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("3D/3dmodel.model", model)
+        z.writestr("Metadata/model_settings.config", _EXTRACT_SETTINGS)
+        z.writestr("Metadata/project_settings.config", "{}")
+    extract_plate(src, tmp_path / "o.3mf", 2)
+    t = _read(tmp_path / "o.3mf", "3D/3dmodel.model").split('transform="')[1].split('"')[0].split()
+    assert (float(t[9]), float(t[10])) == (pytest.approx(30), pytest.approx(20))

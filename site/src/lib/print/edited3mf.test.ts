@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { strFromU8, unzipSync } from 'fflate';
 
-import { EDITED_PRINTER, writeEdited3mf, type EditedModelMeta, type EditedPart } from './edited3mf';
+import { EDITED_PRINTER, plateOrigin, writeEdited3mf, type EditedModelMeta, type EditedPart } from './edited3mf';
 import { loadModel } from './load';
 import { bounds } from './model';
 
@@ -205,5 +205,30 @@ describe('writeEdited3mf refuses what it cannot write', () => {
         await expect(writeEdited3mf([nan], META)).rejects.toThrow('not a number');
         const empty: EditedPart = { positions: new Float32Array(0), indices: new Uint32Array(0), filament: 1 };
         await expect(writeEdited3mf([empty], META)).rejects.toThrow('no vertices');
+    });
+});
+
+describe('writeEdited3mf writes several plates', () => {
+    test('plates sit where Bambu Studio draws them (ceil(sqrt n) columns, 1.2 x the plate apart, rows toward -Y)', () => {
+        expect(plateOrigin(0, 7, 256, 256)).toEqual([0, -0]);
+        expect(plateOrigin(2, 7, 256, 256)[0]).toBeCloseTo(614.4, 6);
+        expect(plateOrigin(3, 7, 256, 256)).toEqual([0, -307.2]);
+        expect(plateOrigin(1, 2, 256, 256)).toEqual([307.2, -0]);   // 2 plates: 2 columns
+        expect(plateOrigin(3, 4, 256, 256)).toEqual([307.2, -307.2]); // 4 plates: 2 x 2
+    });
+    test('each object is listed on its plate and moved to it; a one-plate file is unchanged', async () => {
+        const parts = [cube(10, 10, 0, 10, 1, 'a'), { ...cube(10, 10, 0, 10, 2, 'b'), plate: 3 }];
+        const files = await entries(await writeEdited3mf(parts, META));
+        expect(files['3D/3dmodel.model'].match(/<item [^>]*>/g)).toEqual([
+            '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>',
+            '<item objectid="2" transform="1 0 0 0 1 0 0 0 1 0 -307.2 0" printable="1"/>'
+        ]);
+        const plates = [...files['Metadata/model_settings.config'].matchAll(/<plate>([\s\S]*?)<\/plate>/g)].map((m) => [
+            ...m[1].matchAll(/key="object_id" value="(\d+)"/g)
+        ].map((x) => x[1]));
+        expect(plates).toEqual([['1'], [], ['2']]);
+    });
+    test('a plate number out of range is refused', async () => {
+        await expect(writeEdited3mf([{ ...cube(0, 0, 0, 5, 1), plate: 0 }], META)).rejects.toThrow(/plates are 1 to 36/);
     });
 });

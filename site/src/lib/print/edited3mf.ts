@@ -45,6 +45,25 @@ export interface EditedPart {
      * conflicts"). From `PreviewPart.buildObjectId`. Undefined: the part is its own object.
      */
     group?: string;
+    /**
+     * 1-based plate the part goes on (default 1). Its positions are that plate's own coordinates; the writer
+     * moves it to where Bambu Studio draws the plate (`plateOrigin`). Grouped parts follow their first part.
+     */
+    plate?: number;
+}
+
+/** Bambu Studio's gap between plates, as a share of the plate size (PartPlate.cpp `LOGICAL_PART_PLATE_GAP`). */
+const PLATE_GAP = 1 / 5;
+
+/**
+ * Where Bambu Studio puts plate `index` (0-based) of `count` in world coordinates: a grid of
+ * `compute_colum_count(count)` columns (ceil of the square root), each plate 1.2 x its size from the last, rows
+ * going toward -Y (PartPlate.cpp `compute_shape_position`). A project's objects carry these offsets.
+ */
+export function plateOrigin(index: number, count: number, w: number, d: number): [number, number] {
+    const root = Math.sqrt(count);
+    const cols = root > Math.round(root) ? Math.round(root) + 1 : Math.round(root);
+    return [(index % cols) * w * (1 + PLATE_GAP), -Math.floor(index / cols) * d * (1 + PLATE_GAP)];
 }
 
 /** What the file says about the print besides its geometry. */
@@ -259,8 +278,9 @@ function planObjects(parts: EditedPart[]): { volumeIds: number[]; built: BuiltOb
  * one container `<object>` of `<components>` so the assembly prints as a single object. Each built object
  * (a lone part's mesh, or a container) gets one `<build><item>` at the identity transform.
  */
-function modelXml(parts: EditedPart[]): Uint8Array {
+function modelXml(parts: EditedPart[], bed: EditedModelMeta['bed']): Uint8Array {
     const { volumeIds, built } = planObjects(parts);
+    const plates = plateCount(parts);
     const out = new Pieces();
     // The Application / 3mfVersion metadata is what makes Bambu Studio read the file as its own
     // project (and so read Metadata/*.config) instead of as bare geometry.
@@ -280,10 +300,23 @@ function modelXml(parts: EditedPart[]): Uint8Array {
         out.add('   </components>\n  </object>\n');
     }
     out.add(' </resources>\n <build>\n');
-    out.add(built.map((b) => `  <item objectid="${b.objId}" transform="${IDENTITY_ATTR}" printable="1"/>\n`).join(''));
+    out.add(
+        built
+            .map((b) => {
+                const [x, y] = plateOrigin(plateOf(parts[b.members[0]]) - 1, plates, bed.maxX - bed.minX, bed.maxY - bed.minY);
+                const at = x || y ? [...IDENTITY.slice(0, 9), x, y, 0].join(' ') : IDENTITY_ATTR;
+                return `  <item objectid="${b.objId}" transform="${at}" printable="1"/>\n`;
+            })
+            .join('')
+    );
     out.add(' </build>\n</model>\n');
     return out.join();
 }
+
+/** The plate a part is on (1-based). */
+const plateOf = (part: EditedPart): number => part.plate ?? 1;
+/** How many plates the file has: the highest plate any part names. */
+const plateCount = (parts: EditedPart[]): number => Math.max(1, ...parts.map(plateOf));
 
 /** The name a part is written with. */
 function partName(part: EditedPart, id: number): string {
@@ -323,24 +356,28 @@ function modelSettingsXml(parts: EditedPart[]): string {
             );
         })
         .join('');
-    const instances = built
-        .map(
-            (b) =>
-                '    <model_instance>\n' +
-                `      <metadata key="object_id" value="${b.objId}"/>\n` +
-                '      <metadata key="instance_id" value="0"/>\n' +
-                `      <metadata key="identify_id" value="${b.objId}"/>\n` +
-                '    </model_instance>\n'
-        )
-        .join('');
-    return (
-        `${XML_HEAD}<config>\n${objects}` +
-        '  <plate>\n' +
-        '    <metadata key="plater_id" value="1"/>\n' +
-        '    <metadata key="plater_name" value=""/>\n' +
-        '    <metadata key="locked" value="false"/>\n' +
-        `${instances}  </plate>\n</config>\n`
-    );
+    const instances = (plate: number): string =>
+        built
+            .filter((b) => plateOf(parts[b.members[0]]) === plate)
+            .map(
+                (b) =>
+                    '    <model_instance>\n' +
+                    `      <metadata key="object_id" value="${b.objId}"/>\n` +
+                    '      <metadata key="instance_id" value="0"/>\n' +
+                    `      <metadata key="identify_id" value="${b.objId}"/>\n` +
+                    '    </model_instance>\n'
+            )
+            .join('');
+    let plates = '';
+    for (let n = 1; n <= plateCount(parts); n++) {
+        plates +=
+            '  <plate>\n' +
+            `    <metadata key="plater_id" value="${n}"/>\n` +
+            '    <metadata key="plater_name" value=""/>\n' +
+            '    <metadata key="locked" value="false"/>\n' +
+            `${instances(n)}  </plate>\n`;
+    }
+    return `${XML_HEAD}<config>\n${objects}${plates}</config>\n`;
 }
 
 /** The bundled preset (name + Bambu filament id) a filament of this material starts on. */
@@ -371,8 +408,8 @@ function projectSettingsJson(meta: EditedModelMeta): string {
 }
 
 /**
- * Write a minimal Bambu 3MF (one plate, one object per part, identity transforms) from the edited
- * meshes. Parts are written where they are (their positions are plate coordinates already).
+ * Write a minimal Bambu 3MF (one object per part or group) from the edited meshes. Parts are written where they
+ * are on their plate (`EditedPart.plate`, default 1: a one-plate file has identity transforms).
  * Throws an Error in plain words for no parts, no filaments, or a part that is not a valid mesh.
  */
 export function writeEdited3mf(parts: EditedPart[], meta: EditedModelMeta): Promise<Blob> {
@@ -384,12 +421,14 @@ export function writeEdited3mf(parts: EditedPart[], meta: EditedModelMeta): Prom
             throw new Error('the bed size is not usable');
         }
         parts.forEach((part, i) => validate(part, i + 1, meta.filaments.length));
+        const badPlate = parts.findIndex((p) => p.plate !== undefined && !(Number.isInteger(p.plate) && p.plate >= 1 && p.plate <= 36));
+        if (badPlate >= 0) throw new Error(`part ${badPlate + 1} names plate ${parts[badPlate].plate}: plates are 1 to 36`);
         const zipped = zipSync(
             {
                 '[Content_Types].xml': strToU8(CONTENT_TYPES),
                 '_rels/.rels': strToU8(ROOT_RELS),
                 '3D/_rels/3dmodel.model.rels': strToU8(MODEL_RELS),
-                '3D/3dmodel.model': modelXml(parts),
+                '3D/3dmodel.model': modelXml(parts, meta.bed),
                 'Metadata/model_settings.config': strToU8(modelSettingsXml(parts)),
                 'Metadata/project_settings.config': strToU8(projectSettingsJson(meta))
             },

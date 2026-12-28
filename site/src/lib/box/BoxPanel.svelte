@@ -9,7 +9,7 @@
     import { readBoxsmith } from './boxsmith';
     import { buildBox, type BuiltBox } from './build';
     import { strFromU8, unzipSync } from 'fflate';
-    import { assembled3mf, flatPlate3mf, flatPlateFileName, layOut, layOutFlat, plate3mf, plateFileName, type FlatPlate, type Plate } from './plates';
+    import { allFlatPlates3mf, assembled3mf, flatPlate3mf, flatPlateFileName, layOut, layOutFlat, plate3mf, plateFileName, type FlatPlate, type Plate } from './plates';
     import { assembleSheets, DEFAULT_KERF, flatPanels, readSheets, type SheetBox } from './sheets';
     import { defaultSpec, FACE_NAMES, specProblems, type BoxSpec, type FaceName } from './spec';
     import { readSvg } from './svgart';
@@ -99,6 +99,9 @@
     }
     async function flatFile(p: FlatPlate, i: number): Promise<File> {
         return new File([await flatPlate3mf(p, copy!.box)], flatPlateFileName(copy!.box.title, p, i), { type: 'model/3mf' });
+    }
+    async function allPlatesFile(): Promise<File> {
+        return new File([await allFlatPlates3mf(copy!.plates, copy!.box)], `${safeName(copy!.box.title)} - all plates.3mf`, { type: 'model/3mf' });
     }
     function save(f: File): void {
         const a = document.createElement('a');
@@ -221,6 +224,7 @@
                             </div>
                         </div>
                     {/each}
+                    <button type="button" class="pp-btn wide" onclick={async () => save(await allPlatesFile())}>Download all {copy.plates.length} plates as one Bambu project</button>
                     <span class="pp-small pp-muted">Panels print face down: filament 1 is the wood colour, filament 2 the engraving (the first two layers only). Glue the finger joints; join split panels by their dovetails.</span>
                 </div>
             {/if}

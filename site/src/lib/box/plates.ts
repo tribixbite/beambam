@@ -163,6 +163,26 @@ export function flatPlate3mf(plate: FlatPlate, box: SheetBox, bed: { w: number; 
 }
 
 /**
+ * Every flat plate in ONE Bambu project, a plate each (`EditedPart.plate`): filament 1 the outer wood, 2 the
+ * inner wood, 3 the engraving. A plate prints one wood + the engraving, as `flatPlate3mf` does.
+ */
+export function allFlatPlates3mf(plates: FlatPlate[], box: SheetBox, bed: { w: number; d: number } = BED): Promise<Blob> {
+    const parts: EditedPart[] = [];
+    plates.forEach((plate, n) => {
+        for (const [i, { piece, x, y }] of plate.pieces.entries()) {
+            const group = piece.inlay ? `p${n}-${i}` : undefined;
+            const wood = plate.layer === 'outer' ? 1 : 2;
+            parts.push({ positions: moved(piece.body, x, y), indices: piece.body.indices, filament: wood, name: `${box.title} - ${piece.name}`, group, plate: n + 1 });
+            if (piece.inlay) parts.push({ positions: moved(piece.inlay, x, y), indices: piece.inlay.indices, filament: 3, name: `${piece.name} engraving`, group, plate: n + 1 });
+        }
+    });
+    return writeEdited3mf(parts, {
+        filaments: [box.colours.outer, box.colours.inner, box.colours.engrave].map((colour) => ({ colour, type: 'PLA' })),
+        bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d }
+    });
+}
+
+/**
  * Split shared vertices where faces meet at an angle, so a viewer that averages normals per vertex (beambam's own
  * preview does) shows flat panels flat instead of rounded. Only for the assembled view: a printed part keeps its
  * welded, manifold mesh. Vertices are shared only between triangles whose normals agree (quantised to ~1 degree).

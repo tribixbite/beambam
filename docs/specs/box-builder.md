@@ -44,7 +44,11 @@ nozzle cost minutes per layer.
 4. A panel wider than the plate (X2D 256 mm; a 245 mm-inside box's lid is 264 mm) is cut where the seam crosses no
    cut-out, nearest an end (`splitPanel`: one piece with all the art + a strip), with dovetail keys; the inner lid's
    seam is kept 25 mm from the lid's, so the glued pair laps.
-5. Printed joints get `PRINT_FIT` 0.05 mm per side on top of the kerf correction (untested on a print).
+5. `allFlatPlates3mf` writes every plate into one Bambu project (`EditedPart.plate`; objects offset by
+   `edited3mf.plateOrigin`, Bambu's grid: ceil(sqrt n) columns, 1.2 x the plate apart, rows toward -Y). The
+   daemon's `plate.extract_plate` moves a plate back by the same origin when that layout fits (a bounding-box
+   re-pack refused two plates holding a diagonal wall). Each extracted plate slices identically to its own file.
+6. Printed joints get `PRINT_FIT` 0.05 mm per side on top of the kerf correction (untested on a print).
 
 ## How it works (design here)
 
@@ -103,6 +107,8 @@ Wall thicknesses and fits are print values (`PRINT_DEFAULTS`), not the laser she
 
 ## Known limitations / future work
 
+- Cut sheets: plates print with no prime tower (no room beside the panels); the engraving's two colour changes
+  (layers 1-2) are nozzle switches with only a short prime.
 - Cut sheets: square boxes only (no rounded / folio styles, bows, QR card); kerf is entered, not read (0.15 default).
 
 - Boxsmith's generated patterns (kumiko etc.), ribbons/bows, lettering and motifs are not rebuilt (reported).

@@ -573,6 +573,19 @@ def _shelf_pack(rects: list[tuple[float, float]], bed: tuple[float, float, float
     return places
 
 
+# Bambu Studio's gap between plates, as a share of the plate size (PartPlate.cpp LOGICAL_PART_PLATE_GAP).
+_PLATE_GAP = 1 / 5
+
+
+def plate_origin(index: int, count: int, width: float, depth: float) -> tuple[float, float]:
+    """Where Bambu Studio draws plate `index` (0-based) of `count`: a grid of compute_colum_count(count) columns
+    (ceil of the square root), each plate 1.2 x its size from the last, rows toward -Y (PartPlate.cpp
+    compute_shape_position). A project's objects on that plate sit at this offset."""
+    root = math.sqrt(count)
+    cols = round(root) + 1 if root > round(root) else round(root)
+    return (index % cols) * width * (1 + _PLATE_GAP), -(index // cols) * depth * (1 + _PLATE_GAP)
+
+
 def _bed_of(zin: zipfile.ZipFile) -> tuple[float, float, float, float]:
     """The project's printable area as (minx, miny, maxx, maxy); 256×256 when absent. Used to arrange a plate's
     objects on the bed (conservative: fitting the source bed fits the X2D's larger one)."""
@@ -623,10 +636,12 @@ def extract_plate(src: Path, dst: Path, plate: int = 1, spec: QuantitySpec | Non
         root = ET.fromstring(raw_ms)
         plates = root.findall("plate")
         target = None
+        target_index = 0
         for p in plates:
             pid = p.find('metadata[@key="plater_id"]')
             if pid is not None and pid.get("value") == str(plate):
                 target = p
+                target_index = plates.index(p)
                 break
         if target is None:
             if plate == 1 and plates:
@@ -724,6 +739,21 @@ def extract_plate(src: Path, dst: Path, plate: int = 1, spec: QuantitySpec | Non
                 else:
                     geo[oid] = (item, M[9], M[10], (acc[0] + acc[2]) / 2, (acc[1] + acc[3]) / 2,
                                 acc[2] - acc[0], acc[3] - acc[1])
+            # The plate as its author laid it out, when that fits: each object moved back from its plate's place
+            # in Bambu's grid (`plate_origin`). Re-packing by bounding boxes loses a layout made of turned parts
+            # (a wall laid diagonally has a bed-wide box) and can then refuse a plate that fits. Only for single
+            # copies and no prime tower to place (both need the pack).
+            if not spec and tower_pw <= 0 and geo:
+                ox, oy = plate_origin(target_index, len(plates), bed[2] - bed[0], bed[3] - bed[1])
+                inside = all(bed[0] - 1e-6 <= cx - ox - w / 2 and cx - ox + w / 2 <= bed[2] + 1e-6
+                             and bed[1] - 1e-6 <= cy - oy - h / 2 and cy - oy + h / 2 <= bed[3] + 1e-6
+                             for _item, _tx, _ty, cx, cy, w, h in geo.values())
+                if inside:
+                    for oid in geo:
+                        counts[oid] = 1
+                    out_items = [_set_item_xy(geo[oid][0], geo[oid][1] - ox, geo[oid][2] - oy) for oid in kept if oid in geo]
+                    head0 = re.match(r"<build\b[^>]*>", build_tag).group(0)  # type: ignore[union-attr]
+                    return head0 + "\n  " + "\n  ".join(out_items) + "\n </build>"
             # Pack every copy of every object onto the bed.
             entries: list[str] = []
             rects: list[tuple[float, float]] = []

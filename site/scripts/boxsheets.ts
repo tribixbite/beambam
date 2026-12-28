@@ -8,7 +8,7 @@ import { basename, join } from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
 import Module from 'manifold-3d';
 
-import { assembled3mf, flatPlate3mf, flatPlateFileName, layOutFlat } from '../src/lib/box/plates';
+import { allFlatPlates3mf, assembled3mf, flatPlate3mf, flatPlateFileName, layOutFlat } from '../src/lib/box/plates';
 import { assembleSheets, DEFAULT_KERF, flatPanels, readSheets } from '../src/lib/box/sheets';
 
 const args = process.argv.slice(2);
@@ -58,6 +58,7 @@ for (const [i, p] of plates.entries()) {
     console.log(`plate ${i + 1} (${p.layer}): ${p.pieces.map((x) => `${x.piece.name}${x.piece.turn ? ` @${x.piece.turn}°` : ''}`).join(', ')}`);
     await save(flatPlateFileName(box.title, p, i), flatPlate3mf(p, box));
 }
+await save(`${box.title} - all plates.3mf`, allFlatPlates3mf(plates, box));
 
 // OBJ with vertex colours for renders: closed box.
 const hex = (h: string): number[] => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
