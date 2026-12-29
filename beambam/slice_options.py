@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import re
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -428,10 +429,14 @@ def process_profile(profiles: Path, layer_height: float | None) -> Path:
     return best[2] if best else folder / f"{DEFAULT_PROCESS}.json"
 
 
+# Keys of a system profile that name it rather than set anything: not copied into the user profile.
+PROFILE_META = frozenset({"type", "name", "from", "instantiation", "inherits", "setting_id", "description",
+                          "print_settings_id", "compatible_printers", "compatible_printers_condition"})
+
 # Process settings a project made for another printer keeps when it is sliced for MESH_PRINTER (the rest are
 # printer-specific: speeds, accelerations, line widths come from the bundled process).
 PORTABLE_KEYS = ("wall_loops", "sparse_infill_density", "sparse_infill_pattern", "top_shell_layers",
-                 "bottom_shell_layers", "enable_support", "support_type", "support_on_build_plate_only",
+                 "bottom_shell_layers", "enable_support", "support_type", "support_on_build_plate_only", "enable_prime_tower",
                  "brim_type", "seam_position", "ironing_type", "only_one_wall_top")
 
 
@@ -440,9 +445,15 @@ def mesh_process(profiles: Path, opts: SliceOptions, out_dir: Path, keep: dict[s
     settings) and then the options on top."""
     base = process_profile(profiles, opts.layer_height)
     sysd = json.loads(base.read_text(encoding="utf-8"))
-    user = {"type": "process", "name": "beambam process", "from": "User", "inherits": sysd["name"],
-            "print_settings_id": "beambam process",
-            "compatible_printers": sysd.get("compatible_printers") or [MESH_PRINTER]}
+    # The CLI does NOT resolve `inherits` for a `--load-settings` process: every key the file lacks took the
+    # CLI's built-in default (outer walls 60 mm/s instead of 200, cubic infill, no elephant-foot compensation,
+    # no prime tower; seen in a sliced X2D file, 2026-12-29). So the user profile carries the bundled profile's
+    # whole resolved chain (its `process_full` copy), and `inherits` only names it.
+    full = json.loads(flattened(base).read_text(encoding="utf-8"))
+    user = {k: v for k, v in full.items() if k not in PROFILE_META}
+    user.update({"type": "process", "name": "beambam process", "from": "User", "inherits": sysd["name"],
+                 "print_settings_id": "beambam process",
+                 "compatible_printers": sysd.get("compatible_printers") or full.get("compatible_printers") or [MESH_PRINTER]})
     user.update({k: str(v) for k, v in (keep or {}).items() if k in PORTABLE_KEYS and isinstance(v, (str, int, float))})
     user.update(opts.process_keys({**sysd, **user}))
     path = out_dir / "beambam_process.json"
@@ -459,17 +470,67 @@ def flattened(profile: Path) -> Path:
     return full if full.is_file() else profile
 
 
+_HEX_COLOUR = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
+
+
+def filament_colours(opts: SliceOptions, n: int, project: Sequence[Any] = ()) -> list[str] | None:
+    """The colour of each of `n` filaments for `--filament-colour`: the spools' when the caller gave them, else
+    the project's `filament_colour`; None when there are fewer than two filaments or the colours are incomplete.
+
+    Bambu Studio's CLI drops the prime tower when every filament loads the SAME profile and no colours are
+    given on the command line (`BambuStudio.cpp`: `disable_wipe_tower_after_mapping`, "map all the filaments to
+    the same one"): a two-colour box plate with two Generic PLA filaments printed its colour changes with no
+    tower at all. Colours that differ switch that back off, and the CLI then also sizes purges by them."""
+    if n < 2:
+        return None
+    if opts.spools:
+        colours = [c for (_, _, c) in opts.spools]
+    else:
+        colours = [str(c) for c in project]
+    colours = colours[:n]
+    if len(colours) != n or not all(_HEX_COLOUR.fullmatch(c) for c in colours):
+        return None
+    return colours
+
+
+def shared_reach(machine: Path) -> tuple[float, float, float, float]:
+    """The bed area every nozzle of `machine` reaches (minx, miny, maxx, maxy): the intersection of its
+    `extruder_printable_area` boxes (the X2D: x >= 20.5 for the right nozzle), else its `printable_area`."""
+    d = json.loads(machine.read_text(encoding="utf-8"))
+
+    def box(points: Sequence[str]) -> tuple[float, float, float, float]:
+        xy = [tuple(float(v) for v in str(pt).strip().split("x")) for pt in points if "x" in str(pt)]
+        return (min(p[0] for p in xy), min(p[1] for p in xy), max(p[0] for p in xy), max(p[1] for p in xy))
+
+    areas = [box(str(a).split(",")) for a in d.get("extruder_printable_area") or [] if str(a).strip()]
+    if not areas:
+        areas = [box(d.get("printable_area") or ["0x0", "256x0", "256x256", "0x256"])]
+    return (max(a[0] for a in areas), max(a[1] for a in areas), min(a[2] for a in areas), min(a[3] for a in areas))
+
+
+def tower_width(profiles: Path, opts: SliceOptions) -> float:
+    """`prime_tower_width` of the bundled process a project is sliced with (35 mm on the X2D's)."""
+    full = json.loads(flattened(process_profile(profiles, opts.layer_height)).read_text(encoding="utf-8"))
+    try:
+        return float(full.get("prime_tower_width") or 35.0)
+    except (TypeError, ValueError):
+        return 35.0
+
+
 def mesh_args(profiles: Path, opts: SliceOptions, out_dir: Path, n_filaments: int = 1,
               keep: dict[str, Any] | None = None, arrange: bool = True) -> list[str]:
     """The CLI arguments that slice a bare mesh, or a project made for another printer (`keep`: its portable
-    process settings; `arrange` False keeps its placement), for MESH_PRINTER with `opts` (process, filaments,
-    nozzle map)."""
+    process settings, and its `filament_colour`; `arrange` False keeps its placement), for MESH_PRINTER with
+    `opts` (process, filaments, nozzle map, spool colours)."""
     machine = machine_file(profiles, MESH_PRINTER)
     n = max(n_filaments, len(opts.filament_ids), len(opts.filament_types), len(opts.spools), 1)
     fils = [flattened(filament_profile(profiles, *opts.filament(i))) for i in range(n)]
     args = (["--arrange", "1"] if arrange else []) + [
             "--load-settings", f"{machine};{mesh_process(profiles, opts, out_dir, keep)}",
             "--load-filaments", ";".join(str(f) for f in fils)]
+    colours = filament_colours(opts, n, (keep or {}).get("filament_colour") or ())
+    if colours:
+        args += ["--filament-colour", ";".join(colours)]
     if opts.nozzles:
         args += ["--filament-map-mode", "Manual", "--filament-map", ",".join(nozzle_map(opts.nozzles, n))]
     return args

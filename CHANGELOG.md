@@ -5,6 +5,9 @@ All notable changes to this project.
 ## [Unreleased]
 
 ### Added
+- **SVG box artwork: strokes, lines and rounded rectangles.** Stroked outlines and `<line>` become the box
+  builder's round-capped strokes (widths scaled with their transforms; fill / stroke / stroke-width inherited from
+  groups); rounded `rect` corners follow SVG's rx / ry rules.
 - **Import from Thingiverse.** beambam.boo's print page (step 02) takes a Thingiverse link, lists the thing's
   files (name, size, thumbnail, creator, licence) and opens the chosen ones in the print flow; several STL / OBJ
   files open as one plate of separate objects. The daemon fetches through Thingiverse's API with the user's own
@@ -13,6 +16,21 @@ All notable changes to this project.
   (each redirect checked) and downloads stop at 200 MB.
 
 ### Fixed
+- **Meshes and projects for other printers slice with the X2D's real process.** The daemon gave the slicer a
+  user process that only named the bundled one (`inherits`), and this CLI does not resolve `inherits` for
+  `--load-settings`: every setting the file left out took the CLI's built-in default (outer walls 60 mm/s
+  instead of 200, cubic infill, no elephant-foot compensation, no prime tower). The user process now carries the
+  bundled profile's flattened values. Times change with it: a Boxsmith panel plate went from 5.4 h to 2.5 h.
+- **Multi-colour prints sliced by the daemon get a prime tower.** With every filament on the same profile and no
+  colours on the command line, the CLI drops the tower ("map all the filaments to the same one"); the daemon now
+  passes the filaments' colours (`--filament-colour`), which also sizes purges by colour. A project made for
+  another printer has its tower moved to a free spot both X2D nozzles reach (`plate.place_prime_tower`; Bambu's
+  default x 15 is out of the right nozzle's reach, code -102), or switched off with a warning when the plate has
+  no room. Boxsmith panel plates, which fill the bed, say so in their own file (`enable_prime_tower` 0).
+- **Boxsmith lid depth.** The box import took Boxsmith's `reveal` ("Outer opening boost", the spacing of its
+  generated patterns) as the share of the height the shell covers. The lid skirt now matches Boxsmith's own:
+  "Total lid depth" minus the lid top, or its automatic rule when the depth is on Auto.
+
 - **Edit shape refuses a selection that is not one flat face, and says so.** Found in a real-browser test
   (patched Edge 160 on a Saga): a region tap on the nametag border's inner side spreads round its rounded
   corners, giving 136 wall triangles whose normals cancel. `planeOf` then returned a zero normal with a

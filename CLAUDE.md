@@ -58,6 +58,16 @@ Running GUI apps (BambuStudio / wxWidgets 3.3) on termux-x11. These lessons were
   `--load-filaments` with a project made **for the X2D** crashes the CLI (rc -6, `std::length_error`, right after
   "Initializing StaticPrintConfigs"), so a project takes the spools' presets by rewriting project_settings
   (`beambam/project_sync.py`: inherits, then `include` templates, then own keys; per-variant blocks by name).
+- **The CLI does not resolve `inherits` for a `--load-settings` process** (2.9.2.62, 2026-12-29): a user process
+  naming only its parent sliced every missing key at the CLI's default (outer walls 60 mm/s, cubic infill, no
+  elephant foot, no prime tower) with `different_settings_to_system` empty, so nothing looked wrong but the times
+  (a box plate 5.4 h instead of 2.5 h). `mesh_process` copies the bundled profile's `process_full` values. Check a
+  slice's real settings in the G-code header (`; outer_wall_speed = `), never in the profile you passed.
+- **One profile for every filament drops the prime tower** unless `--filament-colour` gives the colours
+  (`BambuStudio.cpp` `disable_wipe_tower_after_mapping`). With the tower on, a re-targeted project needs a tower
+  position both X2D nozzles reach (x >= 20.5, rib walls ~13 mm past the square) or the slice fails code -102:
+  `plate.place_prime_tower`. `site/scripts/twocolour-probe.ts OUT.3mf` writes a small two-colour project the way
+  the site does, to check a multi-colour slice end to end.
 - **`tools/x2d_cli_slice.sh --filament X` on a project made for another printer only half-applies X** (2026-11-27,
   A1 caddy): the G-code took PETG temperatures but `filament_type` stayed PLA. Run `project_sync.adopt_project` first
   for a real material change. `bed_temperature_too_high_than_filament` appears on that unmodified A1 project too: it

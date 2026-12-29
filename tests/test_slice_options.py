@@ -247,3 +247,59 @@ def test_bad_plate_or_quantity_rejected(bad):
 def test_no_plate_or_quantity_by_default():
     o = so.SliceOptions.from_header(None)
     assert o.plate is None and o.quantity is None
+
+
+def test_the_mesh_process_carries_the_whole_bundled_chain(tmp_path):
+    """The CLI does not resolve `inherits` for a --load-settings process: a profile naming only its parent sliced
+    with the CLI's defaults (outer walls 60 mm/s, cubic infill, no prime tower; 2026-12-29). The user profile
+    carries the bundled process's flattened values, the caller's options still on top."""
+    base = tmp_path / "BBL"
+    for kind in ("machine", "process", "filament"):
+        (base / kind).mkdir(parents=True)
+    (base / "machine" / f"{so.MESH_PRINTER}.json").write_text("{}")
+    (base / "process" / "fdm_process_common.json").write_text(json.dumps(
+        {"name": "fdm_process_common", "enable_prime_tower": "1", "outer_wall_speed": ["200", "50"],
+         "sparse_infill_pattern": "grid", "setting_id": "X"}))
+    (base / "process" / f"{so.DEFAULT_PROCESS}.json").write_text(json.dumps(
+        {"name": so.DEFAULT_PROCESS, "inherits": "fdm_process_common", "instantiation": "true",
+         "compatible_printers": [so.MESH_PRINTER], "wall_loops": "2"}))
+    from beambam.profile_flatten import flatten
+    flatten(base)
+    out = tmp_path / "o"
+    out.mkdir()
+    user = json.loads(so.mesh_process(base, so.SliceOptions(wall_loops=4), out, keep={"sparse_infill_density": "30%"})
+                      .read_text())
+    assert (user["enable_prime_tower"], user["outer_wall_speed"], user["sparse_infill_pattern"]) == (
+        "1", ["200", "50"], "grid")
+    assert (user["wall_loops"], user["sparse_infill_density"]) == ("4", "30%")      # options, then the project's
+    assert (user["inherits"], user["name"], user["from"]) == (so.DEFAULT_PROCESS, "beambam process", "User")
+    assert "setting_id" not in user and "instantiation" not in user
+    assert so.tower_width(base, so.SliceOptions()) == 35.0                         # none set: Bambu's default
+
+
+def test_two_filaments_pass_their_colours_so_the_cli_keeps_the_tower(tmp_path):
+    """With every filament on one profile and no colours on the command line, the CLI drops the prime tower
+    ("map all the filaments to the same one"): a box plate's two Generic PLA filaments printed with no tower."""
+    opts = so.SliceOptions()
+    assert so.filament_colours(opts, 2, ["#E9BA80", "#3B2416"]) == ["#E9BA80", "#3B2416"]
+    assert so.filament_colours(opts, 1, ["#E9BA80"]) is None                       # one filament: nothing to say
+    assert so.filament_colours(opts, 2, ["#E9BA80"]) is None                       # incomplete
+    assert so.filament_colours(opts, 2, ["#E9BA80", "red"]) is None                # not a colour the CLI takes
+    spools = so.SliceOptions.from_dict({"spools": [{"id": None, "type": "PLA", "colour": "#FFFFFF"},
+                                                   {"id": None, "type": "PLA", "colour": "#000000"}]})
+    assert so.filament_colours(spools, 2, ["#E9BA80", "#3B2416"]) == ["#FFFFFF", "#000000"]   # the spools win
+    root = _resources(tmp_path / "r")
+    out = tmp_path / "o"
+    out.mkdir()
+    args = so.mesh_args(root, so.SliceOptions(), out, n_filaments=2, keep={"filament_colour": ["#E9BA80", "#3B2416"]})
+    assert args[args.index("--filament-colour") + 1] == "#E9BA80;#3B2416"
+    assert "--filament-colour" not in so.mesh_args(root, so.SliceOptions(), out)
+
+
+def test_the_reach_every_nozzle_shares(tmp_path):
+    m = tmp_path / "m.json"
+    m.write_text(json.dumps({"printable_area": ["0x0", "256x0", "256x256", "0x256"],
+                             "extruder_printable_area": ["0x0,256x0,256x256,0x256", "20.5x0,256x0,256x256,20.5x256"]}))
+    assert so.shared_reach(m) == (20.5, 0.0, 256.0, 256.0)
+    m.write_text(json.dumps({"printable_area": ["0x0", "180x0", "180x180", "0x180"]}))
+    assert so.shared_reach(m) == (0.0, 0.0, 180.0, 180.0)

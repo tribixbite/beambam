@@ -32,7 +32,8 @@ from pathlib import Path
 from typing import Any
 
 from beambam.slice_options import (MESH_PRINTER, MESH_SUFFIXES, SliceOptions, apply_to_project,
-                                   has_print_settings, machine_file, made_for_another_printer, mesh_args, retarget)
+                                   has_print_settings, machine_file, made_for_another_printer, mesh_args, retarget,
+                                   shared_reach, tower_width)
 from beambam.slicer_paths import bambu_studio_bin, bbl_profiles_dir, is_bionic_build, run_bambu_cli
 
 # Wall-clock limit for one slice. A figure on the phone takes ~10 s; a full
@@ -329,6 +330,19 @@ def slice_project(src: Path, out_dir: Path, *, timeout: float = SLICE_TIMEOUT_S,
             settings = adopt_project(src, grown, prof, list(ropts.spools))
             model = grown
             n = len(settings.get("filament_settings_id") or []) or n
+        tower_on = settings.get("enable_prime_tower", "1")
+        if isinstance(tower_on, list):
+            tower_on = tower_on[0] if tower_on else "1"
+        if n >= 2 and str(tower_on).strip().lower() not in ("0", "false"):
+            # Its tower (on in the X2D process) must sit where both nozzles reach and clear of the objects.
+            from beambam.plate import place_prime_tower
+            towered = out_dir / f"tower_{model.name}"
+            spot = place_prime_tower(model, towered, shared_reach(machine_file(prof, MESH_PRINTER)),
+                                     tower_width(prof, ropts))
+            model = towered
+            if spot is None:
+                settings = {**settings, "enable_prime_tower": "0"}
+                adopt_notes.append("no room on the plate for a prime tower: colour changes prime without one")
         cmd += mesh_args(prof, ropts, out_dir, n_filaments=n, keep=settings, arrange=False)
         if track_switch:
             cmd.append("--has-filament-switcher=1")

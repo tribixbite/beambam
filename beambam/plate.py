@@ -845,3 +845,93 @@ def extract_plate(src: Path, dst: Path, plate: int = 1, spec: QuantitySpec | Non
                 zo.writestr(it, zin.read(n))
     dst.write_bytes(buf.getvalue())
     return {"objects": kept, "copies": {k: counts[k] for k in kept}}
+
+
+# Prime tower placement for a project sliced for a printer it was not made for (slice_service's retarget branch).
+# Bambu's rib-wall tower prints well past its `prime_tower_width` square (a 35 mm tower covered 61 x 80 mm on a
+# 35 mm tall print, 2026-12-20): the square is kept this far from the reachable area's edges and from objects.
+TOWER_RIB_MARGIN = 13.0
+# Gap kept between the tower's rib margin and an object's footprint (mm).
+TOWER_OBJECT_GAP = 5.0
+# Search step for the tower's corner (mm).
+TOWER_STEP = 5.0
+_PROJECT_SETTINGS = "Metadata/project_settings.config"
+
+
+def object_footprints(zin: zipfile.ZipFile) -> list[tuple[float, float, float, float]]:
+    """Each build item's XY bounding box (minx, miny, maxx, maxy) in bed coordinates, components included."""
+    try:
+        raw_model = zin.read(_MODEL_PATH).decode("utf-8", "ignore")
+    except KeyError:
+        return []
+    objs_by_path: dict = {}
+    out: list[tuple[float, float, float, float]] = []
+    for item in _ITEM_RE.findall(raw_model):
+        o = re.search(r'objectid="([^"]*)"', item)
+        if not o:
+            continue
+        tm = re.search(r'transform="([^"]*)"', item)
+        nums = tm.group(1).split() if tm else []
+        M = [float(x) for x in nums] if len(nums) == 12 else list(_IDENTITY)
+        acc = [math.inf, math.inf, -math.inf, -math.inf]
+        _accumulate_bbox(objs_by_path, zin, _MODEL_PATH, o.group(1), M, acc)
+        if not math.isinf(acc[0]):
+            out.append((acc[0], acc[1], acc[2], acc[3]))
+    return out
+
+
+def tower_spot(footprints: Sequence[tuple[float, float, float, float]], reach: tuple[float, float, float, float],
+               width: float) -> tuple[float, float] | None:
+    """A lower-left corner (wipe_tower_x, wipe_tower_y) for a `width` mm prime tower inside `reach` (the area
+    every nozzle reaches, minx..maxy) whose square plus TOWER_RIB_MARGIN stays inside it and clear of every
+    footprint by TOWER_OBJECT_GAP; None when there is no such spot. Prefers the back of the bed (high y), then the
+    left: Bambu's own default corner, moved into reach."""
+    pad = TOWER_RIB_MARGIN
+    x_lo, y_lo = reach[0] + pad, reach[1] + pad
+    x_hi, y_hi = reach[2] - pad - width, reach[3] - pad - width
+    if x_hi < x_lo or y_hi < y_lo:
+        return None
+    nx = int((x_hi - x_lo) // TOWER_STEP) + 1
+    ny = int((y_hi - y_lo) // TOWER_STEP) + 1
+    clear = pad + TOWER_OBJECT_GAP
+    for j in range(ny):
+        y = y_hi - j * TOWER_STEP
+        for i in range(nx):
+            x = x_lo + i * TOWER_STEP
+            if all(x + width + clear <= f[0] or f[2] <= x - clear or y + width + clear <= f[1] or f[3] <= y - clear
+                   for f in footprints):
+                return (x, y)
+    return None
+
+
+def place_prime_tower(src: Path, dst: Path, reach: tuple[float, float, float, float],
+                      width: float) -> tuple[float, float] | None:
+    """Copy project `src` to `dst` with its prime tower moved to a free spot every nozzle reaches (`tower_spot`),
+    or switched off (`enable_prime_tower` 0) when the plate has no room. Returns the spot, or None when off.
+
+    A project made for another printer carries that printer's tower position, or none (Bambu's default x 15,
+    y 220): on the X2D the right nozzle cannot reach x < 20.5, and the slice fails with code -102."""
+    with zipfile.ZipFile(src) as zin:
+        try:
+            ps = json.loads(zin.read(_PROJECT_SETTINGS).decode("utf-8", "ignore"))
+        except (KeyError, ValueError):
+            ps = {}
+        spot = tower_spot(object_footprints(zin), reach, width)
+
+        def put(key: str, value: str) -> None:
+            ps[key] = [value] * max(1, len(ps[key])) if isinstance(ps.get(key), list) else value
+
+        if spot is None:
+            put("enable_prime_tower", "0")
+        else:
+            put("wipe_tower_x", _fmt_num(spot[0]))
+            put("wipe_tower_y", _fmt_num(spot[1]))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zo:
+            for it in zin.infolist():
+                data = json.dumps(ps, indent=4).encode("utf-8") if it.filename == _PROJECT_SETTINGS else zin.read(it.filename)
+                zo.writestr(it, data)
+            if _PROJECT_SETTINGS not in zin.namelist():
+                zo.writestr(_PROJECT_SETTINGS, json.dumps(ps, indent=4))
+    dst.write_bytes(buf.getvalue())
+    return spot

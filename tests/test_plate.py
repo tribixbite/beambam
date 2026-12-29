@@ -536,3 +536,39 @@ def test_extract_plate_keeps_a_plate_layout_that_fits(tmp_path):
     extract_plate(src, tmp_path / "o.3mf", 2)
     t = _read(tmp_path / "o.3mf", "3D/3dmodel.model").split('transform="')[1].split('"')[0].split()
     assert (float(t[9]), float(t[10])) == (pytest.approx(30), pytest.approx(20))
+
+
+def test_the_prime_tower_goes_where_every_nozzle_reaches_and_no_object_is(tmp_path):
+    """A project made for another printer has the tower at Bambu's default x 15, out of the X2D right nozzle's
+    reach (x < 20.5): the slice failed with code -102. It is moved to a free reachable spot, or switched off."""
+    from beambam.plate import TOWER_OBJECT_GAP, TOWER_RIB_MARGIN, place_prime_tower, tower_spot
+    reach = (20.5, 0.0, 256.0, 256.0)
+    spot = tower_spot([(118, 118, 138, 138)], reach, 35)
+    assert spot is not None
+    x, y = spot
+    pad = TOWER_RIB_MARGIN
+    assert x - pad >= 20.5 and y + 35 + pad <= 256                          # in reach, rib walls included
+    clear = pad + TOWER_OBJECT_GAP
+    assert x + 35 + clear <= 118 or y + 35 + clear <= 118 or x - clear >= 138 or y - clear >= 138
+    assert tower_spot([(0, 0, 256, 256)], reach, 35) is None                 # a full bed: no room
+    # Written into the project: as arrays where the project has arrays.
+    src = tmp_path / "p.3mf"
+    model = ('<model><resources><object id="1"><mesh><vertices>'
+             '<vertex x="0" y="0" z="0"/><vertex x="20" y="20" z="5"/></vertices></mesh></object></resources>'
+             '<build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 118 118 0"/></build></model>')
+    with zipfile.ZipFile(src, "w") as z:
+        z.writestr("3D/3dmodel.model", model)
+        z.writestr("Metadata/project_settings.config", json.dumps({"wipe_tower_x": ["15"], "wipe_tower_y": ["220"]}))
+    dst = tmp_path / "t.3mf"
+    got = place_prime_tower(src, dst, reach, 35)
+    with zipfile.ZipFile(dst) as z:
+        ps = json.loads(z.read("Metadata/project_settings.config"))
+        assert z.read("3D/3dmodel.model").decode() == model
+    assert got is not None and ps["wipe_tower_x"] == [f"{got[0]:g}"] and ps["wipe_tower_y"] == [f"{got[1]:g}"]
+    full = tmp_path / "f.3mf"
+    with zipfile.ZipFile(full, "w") as z:
+        z.writestr("3D/3dmodel.model", model.replace('x="20" y="20"', 'x="256" y="256"').replace("118 118 0", "0 0 0"))
+        z.writestr("Metadata/project_settings.config", "{}")
+    assert place_prime_tower(full, dst, reach, 35) is None
+    with zipfile.ZipFile(dst) as z:
+        assert json.loads(z.read("Metadata/project_settings.config"))["enable_prime_tower"] == "0"
