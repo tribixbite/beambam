@@ -72,7 +72,9 @@ outward normal; every frame is right-handed). "cut" goes through the piece (thic
 faces the liner / lid liner / insert (or the floor top). Loose islands a cut frees are dropped (`keepLargest`)
 and reported.
 
-Boxsmith mapping (`boxsmith.ts`): `width/depth/height` = inside; `reveal` (percent) = shell share; `doubleTop`,
+Boxsmith mapping (`boxsmith.ts`): `width/depth/height` = inside; the lid skirt = Boxsmith's (`lidSkirt`: "Total lid
+depth" `lidHeight` minus the lid top, or its automatic `max(3.3 t, 3.3 web, min(0.235 h, 8 t))`), so `reveal` =
+1 - skirt / height (Boxsmith's own `reveal` is "Outer opening boost", pattern spacing, and is not read); `doubleTop`,
 `doubleBottom`, `separators` + `gridX/gridY/gridHeight`; `wood`/`insideWood` -> colours (`WOOD_COLOURS`);
 `patterns[face].kind === "custom"` -> `artwork[patterns[face].motif.collection]` at `artWidth` mm, `process`.
 Wall thicknesses and fits are print values (`PRINT_DEFAULTS`), not the laser sheet.
@@ -112,7 +114,6 @@ Wall thicknesses and fits are print values (`PRINT_DEFAULTS`), not the laser she
 - Cut sheets: square boxes only (no rounded / folio styles, bows, QR card); kerf is entered, not read (0.15 default).
 
 - Boxsmith's generated patterns (kumiko etc.), ribbons/bows, lettering and motifs are not rebuilt (reported).
-- `lidHeight` is read as the lid skirt height (unconfirmed; `TODO` in `boxsmith.ts`).
 - SVG: fills only (no strokes, text, clip paths, rounded rect corners: `TODO` in `svgart.ts`).
 - No assembled 3D preview in the panel (each plate shows in step 03 once opened).
 - Not printed yet: fits (`clearance` 0.2, `lidClearance` 0.3) are first guesses for PLA.

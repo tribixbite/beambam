@@ -69,7 +69,7 @@ export interface BoxSpec {
     clearance: number;
     /** Gap between the liner and the lid skirt, per side, mm. */
     lidClearance: number;
-    /** Share of the inside height the shell's walls cover (Boxsmith's "reveal", 0..1). */
+    /** Share of the inside height the shell's walls cover (0..1; from a Boxsmith import, 1 - its lid skirt / height). */
     reveal: number;
     /** A separate inner-colour plate inside the lid top (Boxsmith "doubleTop"). */
     doubleTop: boolean;

@@ -6,7 +6,7 @@
  * decode Boxsmith's `#box=` share links, whose packed format belongs to Boxsmith (open the link in Boxsmith and
  * export the project).
  *
- * What carries over: inside size, lid reveal, double top / double bottom, the separator grid, the two woods'
+ * What carries over: inside size, the lid's skirt depth, double top / double bottom, the separator grid, the two woods'
  * colours, and every face's custom artwork (`patterns[face].kind === "custom"`: the shapes of
  * `artwork[patterns[face].motif.collection]` at `artWidth` mm wide, cut or engraved by `process`). Laser-only
  * settings (kerf, fit, finger-joint tabs, stock sheet, machine) do not apply to a print. Procedural patterns
@@ -57,7 +57,11 @@ interface BoxsmithCfg {
     width?: number;
     depth?: number;
     height?: number;
-    reveal?: number;
+    /** Laser stock thickness (mm) and finger-joint web (mm): they set Boxsmith's automatic lid depth. */
+    thickness?: number;
+    web?: number;
+    innerThickness?: number | null;
+    /** "Total lid depth" (mm, outside: lid top + skirt); null = Boxsmith's automatic depth. */
     lidHeight?: number | null;
     layered?: boolean;
     doubleTop?: boolean;
@@ -131,6 +135,26 @@ function projectOf(data: unknown): { cfg: BoxsmithCfg; title: string } {
     return { cfg: project.cfg as BoxsmithCfg, title: typeof project.title === 'string' ? project.title : 'Boxsmith box' };
 }
 
+/** Thickness of Boxsmith's double bottom (mm), 0 without one. */
+function insertThickness(cfg: BoxsmithCfg): number {
+    const t = isNum(cfg.thickness) ? cfg.thickness : 0;
+    return cfg.doubleBottom ? (isNum(cfg.innerThickness) ? cfg.innerThickness : t) : 0;
+}
+
+/**
+ * Boxsmith's lid skirt depth (mm): "Total lid depth" minus the lid top (and the double top's inner layer), or, when
+ * the depth is automatic, Boxsmith's own rule `max(3.3 t, 3.3 web, min(0.235 h, 8 t))` (t = stock thickness,
+ * h = inside height + double bottom; read from its studio.js `updateLidDepth`, 2026-12-29).
+ */
+export function lidSkirt(cfg: BoxsmithCfg): number {
+    const t = isNum(cfg.thickness) ? cfg.thickness : 3;
+    const web = isNum(cfg.web) ? cfg.web : 0;
+    const h = (cfg.height ?? 0) + insertThickness(cfg);
+    const top = t + (cfg.doubleTop ? (isNum(cfg.innerThickness) ? cfg.innerThickness : t) : 0);
+    if (isNum(cfg.lidHeight) && cfg.lidHeight > top) return cfg.lidHeight - top;
+    return Math.max(t * 3.3, web * 3.3, Math.min(h * 0.235, 8 * t));
+}
+
 /**
  * Read Boxsmith export JSON (text or parsed) into a printable spec. Print-only settings (wall thicknesses,
  * clearances, engraving depth) take `PRINT_DEFAULTS`. Throws an Error in plain words for a file it cannot read.
@@ -151,13 +175,10 @@ export function readBoxsmith(input: string | unknown): BoxsmithImport {
     const warnings: string[] = [];
     if (!isNum(cfg.width) || !isNum(cfg.depth) || !isNum(cfg.height)) throw new Error('the project has no box size');
 
-    // Lid: Boxsmith's reveal is the share (percent) of the height the base's outer wall covers.
-    let reveal = isNum(cfg.reveal) ? cfg.reveal / 100 : PRINT_DEFAULTS.reveal;
-    if (isNum(cfg.lidHeight) && cfg.lidHeight > 0 && cfg.lidHeight < cfg.height) {
-        // TODO: confirm lidHeight's meaning against Boxsmith (assumed: the lid's skirt height, mm).
-        reveal = 1 - cfg.lidHeight / cfg.height;
-    }
-    reveal = Math.min(0.9, Math.max(0.15, reveal));
+    // Lid: the printed lid's skirt is as deep as Boxsmith's, so the shell covers the rest of the height.
+    // (Boxsmith's `reveal`, "Outer opening boost", spaces the openings of its generated patterns on a layered box:
+    // it has nothing to do with the lid and is not read.)
+    const reveal = Math.min(0.9, Math.max(0.15, 1 - lidSkirt(cfg) / (cfg.height + insertThickness(cfg))));
 
     const layered = cfg.layered !== false;
     const outer = WOOD_COLOURS[(cfg.wood ?? 'birch').toLowerCase()] ?? PRINT_DEFAULTS.colours.outer;

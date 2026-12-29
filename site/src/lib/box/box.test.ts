@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import Module from 'manifold-3d';
 
 import type { ManifoldModule } from '../print/meshops';
-import { readBoxsmith } from './boxsmith';
+import { lidSkirt, readBoxsmith } from './boxsmith';
 import { artSections, buildBox, geometry } from './build';
 import { BED, layOut, plate3mf } from './plates';
 import { defaultSpec, specProblems, type BoxSpec, type FaceArt } from './spec';
@@ -120,7 +120,7 @@ describe('buildBox', () => {
 describe('Boxsmith import', () => {
     const exportOf = (cfg: Record<string, unknown>): string => JSON.stringify({ format: 'boxsmith', version: 1, project: { title: 'T', cfg } });
 
-    test('size, reveal, grid, double top and face artwork carry over', () => {
+    test('size, lid depth, grid, double top and face artwork carry over', () => {
         const { spec, warnings } = readBoxsmith(exportOf({
             width: 100, depth: 50, height: 20, reveal: 70, doubleTop: true, separators: true, gridX: 4, gridY: 2, gridHeight: 12,
             wood: 'birch', insideWood: 'walnut',
@@ -132,13 +132,28 @@ describe('Boxsmith import', () => {
             artwork: [[{ name: 'A', regions: [[[[0, 0], [10, 0], [10, 10]]]], strokes: [[2, [[0, 0], [5, 5]]]] }]]
         }));
         expect(spec.inside).toEqual({ w: 100, d: 50, h: 20 });
-        expect(spec.reveal).toBeCloseTo(0.7);
+        // reveal 70 is Boxsmith's "Outer opening boost" (pattern spacing), not the lid: the automatic skirt of 3 mm
+        // stock is 3.3 x 3 = 9.9 mm of the 20 mm height
+        expect(spec.reveal).toBeCloseTo(1 - 9.9 / 20);
         expect(spec.grid).toEqual({ cols: 4, rows: 2, height: 12, wall: 1.6 });
         expect(spec.doubleTop).toBe(true);
         expect(spec.faces.lid?.width).toBe(40);
         expect(spec.faces.innerlid?.process).toBe('engrave');
         expect(spec.colours.inner).toBe('#5A3A22');
         expect(warnings.some((w) => w.includes('kumiko'))).toBe(true);
+    });
+
+    test("the lid skirt follows Boxsmith's total lid depth, or its automatic rule", () => {
+        // the 8 x 3 Pokemon export: 3 mm stock, 1.6 mm web, 28 mm tall, automatic depth -> 9.9 mm skirt
+        const auto = readBoxsmith(exportOf({ width: 245, depth: 120, height: 28, thickness: 3, web: 1.6, lidHeight: null, doubleTop: true }));
+        expect(auto.spec.reveal).toBeCloseTo(1 - 9.9 / 28);
+        // tall box: min(0.235 h, 8 t) = 0.235 x 76 = 17.86 mm
+        expect(readBoxsmith(exportOf({ width: 150, depth: 135, height: 76, thickness: 3 })).spec.reveal).toBeCloseTo(1 - 17.86 / 76);
+        // explicit depth 14 mm = lid top 3 + inner top 3 + skirt 8
+        const set = readBoxsmith(exportOf({ width: 100, depth: 50, height: 20, thickness: 3, lidHeight: 14, doubleTop: true }));
+        expect(set.spec.reveal).toBeCloseTo(1 - 8 / 20);
+        // a double bottom adds its thickness to the height the skirt is a share of
+        expect(lidSkirt({ height: 20, thickness: 3, doubleBottom: true, innerThickness: 2, lidHeight: 10 })).toBeCloseTo(7);
     });
 
     test('a share link or a non-Boxsmith file is refused in words', () => {
