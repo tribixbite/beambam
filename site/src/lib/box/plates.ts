@@ -5,6 +5,7 @@
  * so no plate needs a colour change. A piece larger than the plate gets a plate of its own and a note.
  */
 import { writeEdited3mf, type EditedPart } from '../print/edited3mf';
+import { towerSpot, type Footprint } from '../print/tower';
 import type { SimpleMesh } from '../print/meshops';
 import type { BoxPiece, BuiltBox } from './build';
 import type { FlatPiece, SheetBox } from './sheets';
@@ -150,10 +151,10 @@ export function layOutFlat(pieces: FlatPiece[], bed: { w: number; d: number } = 
 /**
  * A flat plate's 3MF: filament 1 = the wood colour, filament 2 = the engraving (inlay parts, first layers).
  *
- * Flat panel plates print with no prime tower: the panels are packed edge to edge over the whole bed, and with a
- * tower the X2D slice fails ("G-code in unprintable area", code -102: the tower's corner is out of the right
- * nozzle's reach). The engraving's two colour changes (layers 1-2) prime only on the nozzle's own purge.
- * TODO: keep a tower's footprint free on plates with engraving, when the panels leave room.
+ * A plate with engraving gets a prime tower where the panels leave room for one (`flatTower`); most plates are
+ * packed edge to edge and have none, and with Bambu's default tower the X2D slice fails ("G-code in unprintable
+ * area", code -102). Without a tower the engraving's two colour changes (layers 1-2) prime only on the nozzle's
+ * own purge.
  */
 export function flatPlate3mf(plate: FlatPlate, box: SheetBox, bed: { w: number; d: number } = BED): Promise<Blob> {
     const parts: EditedPart[] = [];
@@ -166,8 +167,25 @@ export function flatPlate3mf(plate: FlatPlate, box: SheetBox, bed: { w: number; 
     return writeEdited3mf(parts, {
         filaments: [{ colour: wood, type: 'PLA' }, { colour: box.colours.engrave, type: 'PLA' }],
         bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d },
-        primeTower: false          // the panels fill the bed (see flatPlate3mf's note)
+        primeTower: flatTower(plate)
     });
+}
+
+/** A free X2D tower spot on a plate with engraving, else false (no tower: see `flatPlate3mf`). */
+export function flatTower(plate: FlatPlate): { x: number; y: number } | false {
+    if (!plate.pieces.some(({ piece }) => piece.inlay)) return false;      // one filament: nothing to prime
+    // The meshes' own bounds, as the daemon measures them (`piece.size` is the packing box of the turned w x h
+    // rectangle, never smaller).
+    const footprints: Footprint[] = plate.pieces.map(({ piece, x, y }) => {
+        const p = piece.body.positions;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let i = 0; i < p.length; i += 3) {
+            x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]);
+            y0 = Math.min(y0, p[i + 1]); y1 = Math.max(y1, p[i + 1]);
+        }
+        return [x0 + x, y0 + y, x1 + x, y1 + y];
+    });
+    return towerSpot(footprints) ?? false;
 }
 
 /**
@@ -187,7 +205,8 @@ export function allFlatPlates3mf(plates: FlatPlate[], box: SheetBox, bed: { w: n
     return writeEdited3mf(parts, {
         filaments: [box.colours.outer, box.colours.inner, box.colours.engrave].map((colour) => ({ colour, type: 'PLA' })),
         bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d },
-        primeTower: false          // the panels fill the bed (see flatPlate3mf's note)
+        // `enable_prime_tower` is one setting for the whole project and most plates have no room for a tower.
+        primeTower: false
     });
 }
 

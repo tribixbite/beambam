@@ -119,6 +119,15 @@ describe('writeEdited3mf round-trips through loadModel', () => {
         expect(project.printable_height).toBe('261');
     });
 
+    test('a prime tower position turns the tower on there; false turns it off', async () => {
+        const at = JSON.parse((await entries(await writeEdited3mf(PARTS, { ...META, primeTower: { x: 78.5, y: 93 } })))[
+            'Metadata/project_settings.config']) as Record<string, unknown>;
+        expect([at.enable_prime_tower, at.wipe_tower_x, at.wipe_tower_y]).toEqual(['1', ['78.5'], ['93']]);
+        const off = JSON.parse((await entries(await writeEdited3mf(PARTS, { ...META, primeTower: false })))[
+            'Metadata/project_settings.config']) as Record<string, unknown>;
+        expect([off.enable_prime_tower, off.wipe_tower_x]).toEqual(['0', undefined]);
+    });
+
     test('a material with no generic preset starts on the default filament preset, its type kept', async () => {
         const meta: EditedModelMeta = { ...META, filaments: [{ colour: '#112233', type: '' }, { colour: 'nope', type: 'Wood' }] };
         const blob = await writeEdited3mf(PARTS, meta);

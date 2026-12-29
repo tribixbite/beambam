@@ -97,8 +97,8 @@ Wall thicknesses and fits are print values (`PRINT_DEFAULTS`), not the laser she
 
 - Cut sheets, checked 2026-12-27 on the 8 x 3 Pokémon export: 24 panels, outside 263.8 x 138.8 x 37 mm, zero
   pairwise overlap; renders match Boxsmith's preview (lid art with the inner lid's engraving in the ball, front
-  wall art, separators with posts). 7 flat plates all sliced for the X2D: 26.2 h, 393 g in total (sliced before 2026-12-29 with the CLI's default
-  process by mistake: plate 1 was 5.4 h, 2.5 h with the real one); 2 tool changes
+  wall art, separators with posts). 7 flat plates all sliced for the X2D: 12.4 h, 412 g in total (2026-12-29, the real X2D process; 26.2 h before,
+  sliced with the CLI's default process by mistake); 2 tool changes
   per plate with an engraving (layers 1-2).
 
 - `env -u BUN_BINARY_PATH bun test src/lib/box` (17 tests: geometry, cut/engrave volumes, islands, grid, insert,
@@ -110,8 +110,10 @@ Wall thicknesses and fits are print values (`PRINT_DEFAULTS`), not the laser she
 
 ## Known limitations / future work
 
-- Cut sheets: plates print with no prime tower (`enable_prime_tower` 0 in the plate file: the panels fill the bed,
-  and with a tower the X2D slice fails code -102); the engraving's two colour changes (layers 1-2) are nozzle
+- Cut sheets: a plate with engraving gets a prime tower only where the panels leave room for one (`flatTower`, the
+  daemon's `tower_spot` ported to `print/tower.ts`: both X2D nozzles reach it, rib walls clear); the Pokemon 8x3
+  box: plates 2 and 6 of the 4 engraved ones. Elsewhere, and in the all-plates project (`enable_prime_tower` is one
+  setting for the whole project), there is none: the engraving's two colour changes (layers 1-2) are nozzle
   switches with only a short prime.
 - Cut sheets: square boxes only (no rounded / folio styles, bows, QR card); kerf is entered, not read (0.15 default).
 

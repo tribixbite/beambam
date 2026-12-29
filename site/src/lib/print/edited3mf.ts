@@ -76,8 +76,9 @@ export interface EditedModelMeta {
     /**
      * `enable_prime_tower` for the print (the daemon keeps a project's own); undefined: the X2D process's (on).
      * False for a plate whose parts fill the bed: Bambu's tower then has nowhere to go and the slice fails.
+     * A position turns it on there (`wipe_tower_x` / `wipe_tower_y`, the tower's lower-left corner: `towerSpot`).
      */
-    primeTower?: boolean;
+    primeTower?: boolean | { x: number; y: number };
 }
 
 /** The printer the daemon slices for (beambam/slice_options.py `MESH_PRINTER`). */
@@ -410,6 +411,10 @@ function projectSettingsJson(meta: EditedModelMeta): string {
     };
     if (meta.plateType) settings.curr_bed_type = meta.plateType;
     if (meta.primeTower !== undefined) settings.enable_prime_tower = meta.primeTower ? '1' : '0';
+    if (typeof meta.primeTower === 'object') {
+        settings.wipe_tower_x = [String(meta.primeTower.x)];          // per plate in Bambu's project settings
+        settings.wipe_tower_y = [String(meta.primeTower.y)];
+    }
     return JSON.stringify(settings, null, 4);
 }
 

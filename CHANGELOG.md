@@ -26,7 +26,8 @@ All notable changes to this project.
   passes the filaments' colours (`--filament-colour`), which also sizes purges by colour. A project made for
   another printer has its tower moved to a free spot both X2D nozzles reach (`plate.place_prime_tower`; Bambu's
   default x 15 is out of the right nozzle's reach, code -102), or switched off with a warning when the plate has
-  no room. Boxsmith panel plates, which fill the bed, say so in their own file (`enable_prime_tower` 0).
+  no room. Boxsmith panel plates with engraving get a tower in their own file where the panels leave room (the
+  same search, `print/tower.ts`), else `enable_prime_tower` 0.
 - **Boxsmith lid depth.** The box import took Boxsmith's `reveal` ("Outer opening boost", the spacing of its
   generated patterns) as the share of the height the shell covers. The lid skirt now matches Boxsmith's own:
   "Total lid depth" minus the lid top, or its automatic rule when the depth is on Auto.

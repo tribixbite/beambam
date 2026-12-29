@@ -87,6 +87,25 @@ describe('buildBox', () => {
         expect(vol(plain, 'shell') - vol(buildBox(mod, eng), 'shell')).toBeCloseTo(20 * 20 * 0.6, 0);
     });
 
+    test('lid artwork reads the right way round from outside the closed box (printed mirrored on the bed)', () => {
+        // Two squares, SVG y down: a small one top right (80..100, 0..20), a larger one bottom left. Width 20 mm.
+        const art: FaceArt = {
+            process: 'cut', width: 20, shapes: [{
+                name: 'mark', regions: [[[[80, 0], [100, 0], [100, 20], [80, 20]]], [[[0, 70], [30, 70], [30, 100], [0, 100]]]]
+            }]
+        };
+        const lid = buildBox(mod, { ...defaultSpec(), faces: { lid: art } }).pieces.find((p) => p.name === 'lid')!;
+        const near = (pos: Float32Array, x: number, y: number): boolean => {
+            for (let i = 0; i < pos.length; i += 3) if (Math.abs(pos[i] - x) < 0.01 && Math.abs(pos[i + 1] - y) < 0.01) return true;
+            return false;
+        };
+        // Seen from above the closed box (x right, y up), the small hole's corner is top right: (10, 10).
+        expect(near(lid.assembled.positions, 10, 10)).toBe(true);
+        expect(near(lid.assembled.positions, -10, -10)).toBe(true);        // the large one, bottom left
+        expect(near(lid.assembled.positions, -10, 10)).toBe(false);        // not mirrored
+        // The print copy is this solid turned over (a rotation, so the same handedness): mirrored as seen on the bed.
+    });
+
     test('an island cut free by artwork is left out and reported', () => {
         // A ring: the middle disc would fall out of the wall.
         const ring: FaceArt = {
