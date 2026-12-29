@@ -114,6 +114,7 @@ Wall thicknesses and fits are print values (`PRINT_DEFAULTS`), not the laser she
 - Cut sheets: square boxes only (no rounded / folio styles, bows, QR card); kerf is entered, not read (0.15 default).
 
 - Boxsmith's generated patterns (kumiko etc.), ribbons/bows, lettering and motifs are not rebuilt (reported).
-- SVG: fills only (no strokes, text, clip paths, rounded rect corners: `TODO` in `svgart.ts`).
+- SVG: fills and strokes (strokes always round-capped and round-joined, dashes drawn solid); no text, <use>,
+  clip paths or masks.
 - No assembled 3D preview in the panel (each plate shows in step 03 once opened).
 - Not printed yet: fits (`clearance` 0.2, `lidClearance` 0.3) are first guesses for PLA.

@@ -40,8 +40,8 @@ edge.
 1. Open **Make a box**. Either load a **Boxsmith project** (in Boxsmith, export the project as a .json file; a
    share link can't be read here) or type the inside size.
 2. Tick **Separators** for a grid of cells, and the inner lid plate / floor insert if you want them.
-3. **Artwork**: pick a face, *cut through* or *engraved*, a width in mm, then **Add SVG…**. Filled shapes are read:
-   convert text and strokes to paths in your drawing program first. Inner-layer faces are seen through the
+3. **Artwork**: pick a face, *cut through* or *engraved*, a width in mm, then **Add SVG…**. Filled and stroked shapes are read
+   (strokes print with round ends and corners); convert text to paths in your drawing program first. Inner-layer faces are seen through the
    outer faces' cut-outs.
 4. **Build the box**. You get the outside size, each piece and its plates.
 5. **Print this plate** opens a plate in the normal print steps (preview, settings, spools, print), or

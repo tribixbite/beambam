@@ -1,13 +1,17 @@
 /**
- * SVG -> box artwork. Reads the filled shapes of an SVG (path, polygon, polyline, rect, circle, ellipse; nested
- * <g> and element `transform`s) into `ArtShape` regions in artwork units (0..100 across the drawing's width, y down),
- * the same form Boxsmith artwork takes, so an SVG can be cut through or engraved on any face.
+ * SVG -> box artwork. Reads the filled and stroked shapes of an SVG (path, polygon, polyline, line, rect with
+ * rounded corners, circle, ellipse; nested <g> and element `transform`s; fill / stroke / stroke-width inherited from
+ * groups) into `ArtShape` regions and strokes in artwork units (0..100 across the drawing's width, y down), the same
+ * form Boxsmith artwork takes, so an SVG can be cut through or engraved on any face.
  *
- * Each element is one region filled even-odd (an "O" keeps its hole). Curves are flattened to `TOLERANCE` of the
- * drawing's width. Strokes, text, images, clip paths and masks are ignored (convert text and strokes to paths in a
- * drawing program first); `notes` says what was skipped. No DOM is needed, so it also runs under bun and in workers.
+ * Each filled element is one region filled even-odd (an "O" keeps its hole). A stroke becomes a round-capped,
+ * round-joined polyline (the only stroke the box builder draws): SVG's default butt caps and mitre joins come out
+ * rounded, and dashes are drawn solid (`notes` says so). A stroke's width scales with the element's transform (its
+ * mean scale, for a non-uniform one). Curves are flattened to `TOLERANCE` of the drawing's width. Text, images, <use>,
+ * clip paths and masks are ignored (convert text to paths in a drawing program first). No DOM is needed, so it also
+ * runs under bun and in workers.
  */
-import type { ArtShape, Contour, Region } from './spec';
+import type { ArtShape, Contour, Region, Stroke } from './spec';
 
 type Mat = [number, number, number, number, number, number];   // a b c d e f (SVG matrix)
 const IDENT: Mat = [1, 0, 0, 1, 0, 0];
@@ -56,15 +60,23 @@ function segmentsFor(len: number, tol: number): number {
     return Math.max(MIN_CURVE_SEGMENTS, Math.min(256, Math.ceil(Math.sqrt(len / Math.max(tol, 1e-9)) * 2)));
 }
 
+/** One flattened subpath of an SVG path: its points, and whether it was closed (`Z`). */
+export interface Subpath { points: Contour; closed: boolean }
+
 /** Flatten an SVG path `d` into closed contours (open subpaths are closed: they are fills). */
 export function pathContours(d: string, tol: number): Contour[] {
-    const out: Contour[] = [];
+    return pathSubpaths(d, tol).filter((p) => p.points.length >= 3).map((p) => p.points);
+}
+
+/** Flatten an SVG path `d` into its subpaths (2 points or more), open or closed. */
+export function pathSubpaths(d: string, tol: number): Subpath[] {
+    const out: Subpath[] = [];
     let cur: Contour = [];
     let x = 0, y = 0, sx = 0, sy = 0;
     let lastCtrl: [number, number] | null = null;
     let lastQ: [number, number] | null = null;
-    const close = (): void => {
-        if (cur.length >= 3) out.push(cur);
+    const close = (closed: boolean): void => {
+        if (cur.length >= 2) out.push({ points: cur, closed });
         cur = [];
     };
     const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g) ?? [];
@@ -121,11 +133,13 @@ export function pathContours(d: string, tol: number): Contour[] {
         const rel = cmd === cmd.toLowerCase();
         const C = cmd.toUpperCase();
         const ox = rel ? x : 0, oy = rel ? y : 0;
-        if (C === 'Z') { close(); x = sx; y = sy; lastCtrl = lastQ = null; continue; }
+        if (C === 'Z') { close(true); x = sx; y = sy; lastCtrl = lastQ = null; continue; }
         if (!more()) continue;
+        // drawing on after a Z without a moveto starts a new subpath at the closed one's start
+        if (C !== 'M' && !cur.length) cur.push([x, y]);
         switch (C) {
             case 'M': {
-                close();
+                close(false);
                 x = ox + next(); y = oy + next(); sx = x; sy = y;
                 cur.push([x, y]);
                 cmd = rel ? 'l' : 'L';      // later pairs are line-tos
@@ -170,7 +184,7 @@ export function pathContours(d: string, tol: number): Contour[] {
             default: i++;     // unknown command: skip a number
         }
     }
-    close();
+    close(false);
     return out;
 }
 
@@ -178,6 +192,33 @@ function ellipse(cx: number, cy: number, rx: number, ry: number, tol: number): C
     const n = segmentsFor(2 * Math.PI * Math.max(rx, ry), tol);
     return Array.from({ length: n }, (_, k) => [cx + rx * Math.cos((2 * Math.PI * k) / n), cy + ry * Math.sin((2 * Math.PI * k) / n)] as [number, number]);
 }
+
+/**
+ * A rectangle's outline, with SVG's rounded corners: `rx` / `ry` (a missing one takes the other's value), each
+ * clamped to half the side (SVG 2 `rect` rules).
+ */
+export function rectContour(x: number, y: number, w: number, h: number, rxIn: number | null, ryIn: number | null, tol: number): Contour {
+    let rx = rxIn ?? ryIn ?? 0, ry = ryIn ?? rxIn ?? 0;
+    rx = Math.min(Math.max(rx, 0), w / 2); ry = Math.min(Math.max(ry, 0), h / 2);
+    if (rx <= 0 || ry <= 0) return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    const n = segmentsFor((Math.PI / 2) * Math.max(rx, ry), tol);      // segments per quarter
+    const out: Contour = [];
+    // corners clockwise from the top right (y down), each a quarter ellipse from angle a0
+    const corners: [number, number, number][] = [
+        [x + w - rx, y + ry, -Math.PI / 2], [x + w - rx, y + h - ry, 0], [x + rx, y + h - ry, Math.PI / 2], [x + rx, y + ry, Math.PI]
+    ];
+    for (const [cx, cy, a0] of corners) {
+        for (let k = 0; k <= n; k++) {
+            const t = a0 + ((Math.PI / 2) * k) / n;
+            out.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]);
+        }
+    }
+    // drop the repeated point where a straight side has zero length (a fully round end)
+    return out.filter((pt, i) => i === 0 || Math.hypot(pt[0] - out[i - 1][0], pt[1] - out[i - 1][1]) > 1e-9);
+}
+
+/** Paint inherited from groups: SVG's `fill`, `stroke`, `stroke-width`, plus `display: none`. */
+interface Paint { fill?: string; stroke?: string; strokeWidth?: number; hidden: boolean }
 
 /** One parsed element: tag name, attributes, and whether it closes itself / is a closing tag. */
 interface Tag { name: string; attrs: Record<string, string>; close: boolean; self: boolean }
@@ -216,8 +257,8 @@ export interface SvgArt {
 }
 
 /**
- * Read an SVG's filled shapes as artwork. The artwork spans 0..100 across the drawing's width (its viewBox, or the
- * shapes' bounds when it has none). Throws an Error in plain words when nothing fillable is found.
+ * Read an SVG's filled and stroked shapes as artwork. The artwork spans 0..100 across the drawing's width (its
+ * viewBox, or the shapes' bounds when it has none). Throws an Error in plain words when nothing is found.
  */
 export function readSvg(svg: string, name = 'SVG'): SvgArt {
     const all = tags(svg);
@@ -225,8 +266,9 @@ export function readSvg(svg: string, name = 'SVG'): SvgArt {
     if (!root) throw new Error('this file is not an SVG');
     const notes = new Set<string>();
     const raw: { region: Contour[]; name: string }[] = [];
+    const rawStrokes: [number, Contour][] = [];
     const stack: Mat[] = [IDENT];
-    const hidden: boolean[] = [false];
+    const paints: Paint[] = [paintOf(root, { hidden: false })];
     let skipDepth = 0;           // inside <defs>, <clipPath>, <mask>, <symbol>, <style>
     const box = viewBox(root);
     const tol = (box ? box[2] : 100) * TOLERANCE;
@@ -239,56 +281,83 @@ export function readSvg(svg: string, name = 'SVG'): SvgArt {
         }
         if (skipDepth > 0) continue;
         if (t.name === 'g' || t.name === 'a' || (t.name === 'svg' && t !== root)) {
-            if (t.close) { if (stack.length > 1) { stack.pop(); hidden.pop(); } }
+            if (t.close) { if (stack.length > 1) { stack.pop(); paints.pop(); } }
             else if (!t.self) {
                 stack.push(mul(top, parseTransform(t.attrs.transform)));
-                hidden.push(hidden[hidden.length - 1] || prop(t, 'display') === 'none' || prop(t, 'fill') === 'none');
+                paints.push(paintOf(t, paints[paints.length - 1]));
             }
             continue;
         }
         if (t.close) continue;
-        if (t.name === 'text' || t.name === 'image' || t.name === 'use' || t.name === 'line') {
-            notes.add(`<${t.name}> is not read (convert it to a filled path)`);
+        if (t.name === 'text' || t.name === 'image' || t.name === 'use') {
+            notes.add(`<${t.name}> is not read (convert it to a path)`);
             continue;
         }
-        const fill = prop(t, 'fill');
-        if (hidden[hidden.length - 1] && fill === undefined) continue;
-        if (fill === 'none' || prop(t, 'display') === 'none') {
-            if (prop(t, 'stroke') && prop(t, 'stroke') !== 'none') notes.add('stroked outlines are not read (convert strokes to filled paths)');
-            continue;
-        }
+        const paint = paintOf(t, paints[paints.length - 1]);
+        if (paint.hidden) continue;
         const m = mul(top, parseTransform(t.attrs.transform));
         const a = (k: string): number => parseFloat(t.attrs[k] ?? '0') || 0;
-        let contours: Contour[] = [];
+        const opt = (k: string): number | null => (t.attrs[k] === undefined || t.attrs[k] === 'auto' ? null : parseFloat(t.attrs[k]));
+        let paths: Subpath[] = [];
         switch (t.name) {
-            case 'path': contours = pathContours(t.attrs.d ?? '', tol); break;
+            case 'path': paths = pathSubpaths(t.attrs.d ?? '', tol); break;
             case 'polygon': case 'polyline': {
                 const v = nums(t.attrs.points ?? '');
                 const c: Contour = [];
                 for (let k = 0; k + 1 < v.length; k += 2) c.push([v[k], v[k + 1]]);
-                if (c.length >= 3) contours = [c];
+                if (c.length >= 2) paths = [{ points: c, closed: t.name === 'polygon' }];
                 break;
             }
+            case 'line': paths = [{ points: [[a('x1'), a('y1')], [a('x2'), a('y2')]], closed: false }]; break;
             case 'rect': {
-                const x = a('x'), y = a('y'), w = a('width'), h = a('height');
-                // TODO: rounded corners (rx/ry) are drawn square.
-                if (w > 0 && h > 0) contours = [[[x, y], [x + w, y], [x + w, y + h], [x, y + h]]];
+                const w = a('width'), h = a('height');
+                if (w > 0 && h > 0) paths = [{ points: rectContour(a('x'), a('y'), w, h, opt('rx'), opt('ry'), tol), closed: true }];
                 break;
             }
-            case 'circle': if (a('r') > 0) contours = [ellipse(a('cx'), a('cy'), a('r'), a('r'), tol)]; break;
-            case 'ellipse': if (a('rx') > 0 && a('ry') > 0) contours = [ellipse(a('cx'), a('cy'), a('rx'), a('ry'), tol)]; break;
+            case 'circle': if (a('r') > 0) paths = [{ points: ellipse(a('cx'), a('cy'), a('r'), a('r'), tol), closed: true }]; break;
+            case 'ellipse': if (a('rx') > 0 && a('ry') > 0) paths = [{ points: ellipse(a('cx'), a('cy'), a('rx'), a('ry'), tol), closed: true }]; break;
             default: continue;
         }
-        if (contours.length) raw.push({ region: contours.map((c) => c.map(([x, y]) => apply(m, x, y))), name: t.attrs.id ?? t.name });
+        const placed = paths.map((p) => ({ closed: p.closed, points: p.points.map(([x, y]) => apply(m, x, y)) }));
+        // a line has no inside; everything else fills unless its fill is "none" (SVG's default fill is black)
+        if (t.name !== 'line' && paint.fill !== 'none') {
+            const region = placed.filter((p) => p.points.length >= 3).map((p) => p.points);
+            if (region.length) raw.push({ region, name: t.attrs.id ?? t.name });
+        }
+        const width = (paint.strokeWidth ?? 1) * Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+        if (paint.stroke !== undefined && paint.stroke !== 'none' && width > 0) {
+            for (const p of placed) {
+                const pts = p.closed ? [...p.points, p.points[0]] : p.points;
+                if (pts.length >= 2) rawStrokes.push([width, pts]);
+            }
+            notes.add('strokes are drawn with round ends and corners');
+            const dash = prop(t, 'stroke-dasharray');
+            if (dash && dash !== 'none') notes.add('dashed strokes are drawn solid');
+        }
     }
-    if (!raw.length) throw new Error('the SVG has no filled shapes (paths, polygons, rectangles, circles)');
+    if (!raw.length && !rawStrokes.length) throw new Error('the SVG has no filled shapes or strokes (paths, polygons, rectangles, circles, lines)');
     // Normalise: 0..100 across the drawing's width.
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const { region } of raw) for (const c of region) for (const [x, y] of c) {
-        x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
-    }
+    const grow = (x: number, y: number, r = 0): void => {
+        x0 = Math.min(x0, x - r); y0 = Math.min(y0, y - r); x1 = Math.max(x1, x + r); y1 = Math.max(y1, y + r);
+    };
+    for (const { region } of raw) for (const c of region) for (const [x, y] of c) grow(x, y);
+    for (const [w, pts] of rawStrokes) for (const [x, y] of pts) grow(x, y, w / 2);
     const [bx, by, bw, bh] = box ?? [x0, y0, x1 - x0, y1 - y0];
     const k = 100 / (bw || 1);
-    const regions: Region[] = raw.map(({ region }) => region.map((c) => c.map(([x, y]) => [(x - bx) * k, (y - by) * k] as [number, number])));
-    return { shapes: [{ name, regions, strokes: [] }], aspect: bw / (bh || 1), notes: [...notes] };
+    const at = ([x, y]: [number, number]): [number, number] => [(x - bx) * k, (y - by) * k];
+    const regions: Region[] = raw.map(({ region }) => region.map((c) => c.map(at)));
+    const strokes: Stroke[] = rawStrokes.map(([w, pts]) => [w * k, pts.map(at)]);
+    return { shapes: [{ name, regions, strokes }], aspect: bw / (bh || 1), notes: [...notes] };
+}
+
+/** An element's paint: its own fill / stroke / stroke-width / display, else what its group passes down. */
+function paintOf(t: Tag, parent: Paint): Paint {
+    const sw = parseFloat(prop(t, 'stroke-width') ?? '');
+    return {
+        fill: prop(t, 'fill') ?? parent.fill,
+        stroke: prop(t, 'stroke') ?? parent.stroke,
+        strokeWidth: Number.isFinite(sw) ? sw : parent.strokeWidth,
+        hidden: parent.hidden || prop(t, 'display') === 'none'
+    };
 }

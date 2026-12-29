@@ -308,7 +308,7 @@
                 <button type="button" class="pp-btn" {disabled} onclick={() => svgInput?.click()}>Add SVG…</button>
                 <input bind:this={svgInput} class="sr-only" type="file" accept=".svg,image/svg+xml" onchange={addSvg} />
             </div>
-            <span class="pp-small pp-muted">Filled shapes are read (paths, polygons, rectangles, circles). Convert text and strokes to paths first. A cut needs the inner colour behind it to show; parts a cut leaves loose are left out.</span>
+            <span class="pp-small pp-muted">Filled and stroked shapes are read (paths, polygons, lines, rectangles, circles); strokes print with round ends. Convert text to paths first. A cut needs the inner colour behind it to show; parts a cut leaves loose are left out.</span>
         </fieldset>
 
         {#each importNotes as n (n)}<div class="pp-msg warn">{n}</div>{/each}

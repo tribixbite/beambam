@@ -6,7 +6,7 @@ import { lidSkirt, readBoxsmith } from './boxsmith';
 import { artSections, buildBox, geometry } from './build';
 import { BED, layOut, plate3mf } from './plates';
 import { defaultSpec, specProblems, type BoxSpec, type FaceArt } from './spec';
-import { parseTransform, pathContours, readSvg } from './svgart';
+import { parseTransform, pathContours, readSvg, rectContour } from './svgart';
 
 let mod: ManifoldModule;
 
@@ -187,6 +187,51 @@ describe('SVG artwork', () => {
         const [c] = pathContours('m10 10 c 10 0 10 10 0 10 a5 5 0 0 1 -5 -5 q 0 -5 5 -5 z', 0.01);
         expect(c.length).toBeGreaterThan(20);
         expect(c[0]).toEqual([10, 10]);
+    });
+
+    test('rounded rectangles keep their corners (rx / ry, clamped, one standing for both)', () => {
+        const area = (c: [number, number][]): number => Math.abs(c.reduce((t, [x, y], i) => {
+            const [u, v] = c[(i + 1) % c.length];
+            return t + x * v - u * y;
+        }, 0) / 2);
+        // 100 x 50 with 10 mm corners: 5000 - (4 - pi) x 100
+        expect(area(rectContour(0, 0, 100, 50, 10, null, 0.01))).toBeCloseTo(5000 - (4 - Math.PI) * 100, 0);
+        // ry 80 alone: rx takes 80 too, then each is clamped to half its side (50 and 25): elliptical corners
+        expect(area(rectContour(0, 0, 100, 50, null, 80, 0.01))).toBeCloseTo(5000 - (4 - Math.PI) * 50 * 25, 0);
+        expect(rectContour(0, 0, 10, 10, null, null, 0.01).length).toBe(4);
+        const art = readSvg('<svg viewBox="0 0 100 100"><rect width="100" height="100" rx="20"/></svg>');
+        expect(art.shapes[0].regions[0][0].length).toBeGreaterThan(8);
+    });
+
+    test('strokes and lines become round-capped strokes, widths scaled with their transforms', () => {
+        const art = readSvg(`<svg viewBox="0 0 200 100">
+            <line x1="0" y1="50" x2="100" y2="50" stroke="black" stroke-width="4"/>
+            <g stroke="red" stroke-width="2" fill="none" transform="scale(2)">
+                <rect x="10" y="10" width="20" height="20"/>
+                <path d="M60 10 L80 30" stroke-dasharray="2 2"/>
+            </g>
+            <circle cx="150" cy="50" r="10" stroke="none"/></svg>`);
+        const { regions, strokes } = art.shapes[0];
+        expect(regions.length).toBe(1);                      // only the circle fills (the group's fill is none)
+        expect(strokes?.length).toBe(3);
+        const [line, square, diag] = strokes!;
+        expect(line[0]).toBeCloseTo(2);                      // 4 of 200 units = 2 of 100
+        expect(line[1]).toEqual([[0, 25], [50, 25]]);
+        expect(square[0]).toBeCloseTo(2);                    // 2 x scale 2 = 4 of 200
+        expect(square[1][0]).toEqual(square[1][square[1].length - 1]);   // a closed outline closes its stroke
+        expect(diag[1].length).toBe(2);
+        expect(art.notes.some((n) => n.includes('round'))).toBe(true);
+        expect(art.notes.some((n) => n.includes('dashed'))).toBe(true);
+    });
+
+    test('a stroke-only SVG cuts a face', () => {
+        const art = readSvg('<svg viewBox="0 0 100 100"><path d="M10 50 H90" stroke="#000" stroke-width="10" fill="none"/></svg>');
+        const s: BoxSpec = { ...defaultSpec(), faces: { lid: { process: 'cut', width: 30, shapes: art.shapes } } };
+        const plain = buildBox(mod, defaultSpec()).pieces[2];
+        const cut = buildBox(mod, s).pieces[2];
+        const removed = volume(plain.mesh.positions, plain.mesh.indices) - volume(cut.mesh.positions, cut.mesh.indices);
+        // the stroke spans 90 units incl. its round caps: 30 mm wide art -> a 27 x 3 mm stadium, 1.6 mm deep lid top
+        expect(removed).toBeCloseTo((24 * 3 + Math.PI * 1.5 * 1.5) * 1.6, 0);
     });
 
     test('transforms compose like SVG', () => {
