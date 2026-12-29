@@ -147,7 +147,14 @@ export function layOutFlat(pieces: FlatPiece[], bed: { w: number; d: number } = 
     return plates;
 }
 
-/** A flat plate's 3MF: filament 1 = the wood colour, filament 2 = the engraving (inlay parts, first layers). */
+/**
+ * A flat plate's 3MF: filament 1 = the wood colour, filament 2 = the engraving (inlay parts, first layers).
+ *
+ * Flat panel plates print with no prime tower: the panels are packed edge to edge over the whole bed, and with a
+ * tower the X2D slice fails ("G-code in unprintable area", code -102: the tower's corner is out of the right
+ * nozzle's reach). The engraving's two colour changes (layers 1-2) prime only on the nozzle's own purge.
+ * TODO: keep a tower's footprint free on plates with engraving, when the panels leave room.
+ */
 export function flatPlate3mf(plate: FlatPlate, box: SheetBox, bed: { w: number; d: number } = BED): Promise<Blob> {
     const parts: EditedPart[] = [];
     for (const [i, { piece, x, y }] of plate.pieces.entries()) {
@@ -158,7 +165,8 @@ export function flatPlate3mf(plate: FlatPlate, box: SheetBox, bed: { w: number; 
     const wood = plate.layer === 'outer' ? box.colours.outer : box.colours.inner;
     return writeEdited3mf(parts, {
         filaments: [{ colour: wood, type: 'PLA' }, { colour: box.colours.engrave, type: 'PLA' }],
-        bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d }
+        bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d },
+        primeTower: false          // the panels fill the bed (see flatPlate3mf's note)
     });
 }
 
@@ -178,7 +186,8 @@ export function allFlatPlates3mf(plates: FlatPlate[], box: SheetBox, bed: { w: n
     });
     return writeEdited3mf(parts, {
         filaments: [box.colours.outer, box.colours.inner, box.colours.engrave].map((colour) => ({ colour, type: 'PLA' })),
-        bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d }
+        bed: { minX: 0, minY: 0, maxX: bed.w, maxY: bed.d },
+        primeTower: false          // the panels fill the bed (see flatPlate3mf's note)
     });
 }
 

@@ -73,6 +73,11 @@ export interface EditedModelMeta {
     bed: { minX: number; minY: number; maxX: number; maxY: number };
     /** The build plate (`curr_bed_type`), e.g. "Supertack Plate"; null/undefined: the file names none. */
     plateType?: string | null;
+    /**
+     * `enable_prime_tower` for the print (the daemon keeps a project's own); undefined: the X2D process's (on).
+     * False for a plate whose parts fill the bed: Bambu's tower then has nowhere to go and the slice fails.
+     */
+    primeTower?: boolean;
 }
 
 /** The printer the daemon slices for (beambam/slice_options.py `MESH_PRINTER`). */
@@ -404,6 +409,7 @@ function projectSettingsJson(meta: EditedModelMeta): string {
         printable_height: SLICER_REQUIRED.printable_height
     };
     if (meta.plateType) settings.curr_bed_type = meta.plateType;
+    if (meta.primeTower !== undefined) settings.enable_prime_tower = meta.primeTower ? '1' : '0';
     return JSON.stringify(settings, null, 4);
 }
 
